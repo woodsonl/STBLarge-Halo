@@ -26,11 +26,33 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     // and a hardware queue per stream: a stream must not hold up the read copies of a stream that would share its queue
     // (18+ streams with the io_uring copy streams; 8 queues by default)
     setenv("CUDA_DEVICE_MAX_CONNECTIONS", "32", 0);
+#ifdef STBL_HIP
+    // Defaults for the HIP build, set before any recipe reads its switches (recipes set these only when
+    // unset, so an explicit user setting still wins and meets the off-value stubs in core/hip_stubs.cpp).
+    // Layer-wise prefill needs tensor kernels HIP does not have here: prompts run as forwards of at most
+    // 8 positions through the GEMV kernels (slower prefill, same tokens; docs/strix-halo.md).
+    if (!getenv("STBL_PREFILL_LAYERWISE")) {
+        setenv("STBL_PREFILL_LAYERWISE", "0", 0);
+        fprintf(stderr, "stbl: HIP build: layer-wise prefill off by default (STBL_PREFILL_LAYERWISE=0): prompts run as forwards of %d positions\n", kMaxPos);
+    }
+    if (!getenv("STBL_PF_XBATCH")) setenv("STBL_PF_XBATCH", "0", 0);
+    if (!getenv("STBL_PF_XSUM")) setenv("STBL_PF_XSUM", "0", 0);
+    if (!getenv("STBL_PF_FP8GEMM")) setenv("STBL_PF_FP8GEMM", "0", 0);
+#endif
     const size_t uploaded0 = g_uploaded;  // this load's resident weights (stbl_model::resident)
     std::string e;
     std::string dir = path;
     while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
     m->recipe = make_recipe(dir);
+#ifdef STBL_HIP
+    // Qwen4Exp/Qwen4-MoE decode attention (qk post, KV write, index, QSA) and the NVFP4/MXFP8 block-scaled
+    // expert and dense kernels are PTX tensor instructions with no gfx1151 form (core/hip_stubs.cpp) and no
+    // software replacement yet. Stop at load, naming it, instead of mid-token (docs/strix-halo.md, issue #8).
+    if (!std::strcmp(m->recipe->name(), "qwen4_exp") || !std::strcmp(m->recipe->name(), "qwen4_moe"))
+        throw std::runtime_error(std::string(m->recipe->name()) +
+                                 ": not available in the HIP build: its attention and NVFP4/MXFP8 kernels need PTX tensor "
+                                 "instructions gfx1151 does not have (see docs/strix-halo.md)");
+#endif
     if (!m->f.open(dir, e)) throw std::runtime_error(e);
     const StDir &f = m->f;
     CkptMeta g;  // config.json (safetensors.cpp), then the recipe's records (DeepSeek-V4.1: the Engram layout)
@@ -59,6 +81,17 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     int prio_lo, prio_hi;
     CK(cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi));
     CK(cudaStreamCreateWithPriority(&m->st, cudaStreamNonBlocking, prio_hi));
+#ifdef STBL_HIP
+    {  // the kernels hardcode 32-lane warps (threadIdx.x / 32, butterfly masks): gfx1151 wave32 matches,
+       // wave64 would silently miscompute. Assert instead of trusting the mode.
+        int dev = 0, ws = 0;
+        CK(cudaGetDevice(&dev));
+        CK(cudaDeviceGetAttribute(&ws, cudaDevAttrWarpSize, dev));
+        if (ws != 32)
+            throw std::runtime_error("stbl: HIP build needs a wave32 device (warp size 32); this device reports warp size " +
+                                     std::to_string(ws));
+    }
+#endif
 
     m->L.resize(c.layers);
     gdec_decide(dir);  // STBL_GDEC_P7 (core/gdec_store.cu): on an x64 directory only; the recipe's weights and draft head follow it
@@ -327,6 +360,14 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
         CK(cudaEventCreateWithFlags(&m->wave_ev, cudaEventDisableTiming));
     }
     if (const char *gr = getenv("STBL_GRAPH"); gr && gr[0]) m->graphs = atoi(gr) != 0;
+#ifdef STBL_HIP
+    // HIP graph capture on gfx1151 replays stale device pointers into large graphs (corruption), so graphs
+    // stay off whatever STBL_GRAPH or the default said. Plain launches serialize on the stream.
+    if (m->graphs) {
+        fprintf(stderr, "stbl: HIP build: CUDA graphs off (gfx1151 graph replay is unsafe); plain launches\n");
+        m->graphs = false;
+    }
+#endif
     if (const char *fz = getenv("STBL_FUSE"); fz && fz[0]) m->fuse = atoi(fz) & 3;
     if (const char *gm = getenv("STBL_GEMV_MERGE"); gm && gm[0]) m->gmerge = atoi(gm) & 15;
     m->recipe->load(m, g, LoadStep::kSwitches);

@@ -76,7 +76,9 @@ void glm_mlp(stbl_model *m, const GLinear &gate, const GLinear &up, const GLinea
              float *g, float *u, float *mid) {
     const Cfg &c = m->c;
     const size_t qs = stbl_qa128_floats(c.dim);
+#ifndef STBL_HIP  // BF16 linears ignore the quantized row (glm_gemv's !fp8 path); FP8 checkpoints never load on HIP
     stbl_act_quant_b128(qa, qs, x, c.dim, c.dim, n, m->st);
+#endif
     glm_gemv(m, gate, g, nullptr, 0, n, nullptr, qa, qs);
     glm_gemv(m, up, u, nullptr, 0, n, nullptr, qa, qs);
     stbl_glm_swiglu_q(mid, g, u, gate.rows, n, gate.rows, c.swiglu_limit, m->st);

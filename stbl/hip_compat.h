@@ -43,6 +43,7 @@ typedef hipFuncAttributes cudaFuncAttributes;
 #define cudaHostGetDevicePointer hipHostGetDevicePointer
 #define cudaMemcpy2DAsync hipMemcpy2DAsync
 #define cudaDevAttrL2CacheSize hipDeviceAttributeL2CacheSize
+#define cudaDevAttrWarpSize hipDeviceAttributeWarpSize
 // ROCm's hipGraphInstantiate takes a node/log buffer; the flags form is hipGraphInstantiateWithFlags.
 inline hipError_t stbl_hip_graph_instantiate(hipGraphExec_t *exec, hipGraph_t graph, unsigned long long flags) {
     return hipGraphInstantiateWithFlags(exec, graph, flags);
