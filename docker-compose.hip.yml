@@ -1,0 +1,35 @@
+# STBLarge server on AMD Strix Halo (ROCm). See docs/docker.md (Strix Halo section).
+# Once:  mkdir -p ~/.cache/stblarge
+# Start: STBL_MODEL=/path/to/model STBL_UID=$(id -u) STBL_GID=$(id -g) docker compose -f docker-compose.hip.yml up
+# STBL_PORT: the port on the host's 127.0.0.1 (default 8008)
+services:
+  stblarge:
+    build:
+      context: .
+      dockerfile: Dockerfile.hip
+    image: stblarge-hip
+    # STBL_MODEL: a model directory on the host, mounted read-only at the same path
+    command: ["serve", "${STBL_MODEL:?set STBL_MODEL}", "--host", "0.0.0.0", "--port", "8008"]
+    environment:
+      HF_HUB_OFFLINE: "1"   # nothing is downloaded
+    user: "${STBL_UID:-1000}:${STBL_GID:-1000}"
+    init: true            # docker stop ends the server in about 2 s
+    hostname: stblarge    # the read-speed calibration is kept per host name
+    ports:
+      - "127.0.0.1:${STBL_PORT:-8008}:8008"
+    # ROCm device access: the kernel driver node and the DRM render nodes. group_add names must
+    # exist in the image; if your host render group has a different container-side ID, use the
+    # docker run form in docs/docker.md with the numeric GID from stat(1) on /dev/dri/renderD*.
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - render
+      - video
+    ulimits:
+      memlock: -1         # io_uring's registered read buffers
+    security_opt:
+      - seccomp=./docker/seccomp-io_uring.json   # Docker's default profile plus io_uring
+    volumes:
+      - ${STBL_MODEL}:${STBL_MODEL}:ro
+      - ${HOME}/.cache/stblarge:/home/stbl/.cache/stblarge
