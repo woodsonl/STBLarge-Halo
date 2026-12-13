@@ -140,7 +140,7 @@ QW_VISION_LAST :=
 QW_LINK := $(filter-out $(HIP_EXCLUDE),$(QW_LAST))
 QW_ARCHA_OBJS :=
 endif
-libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) $(BACKEND_STAMP) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(HIP_STUBS)
+libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) build/backend core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(HIP_STUBS)
 	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
 
 # STBL_ENT's decode inner loop (the reader's hot path): built by the host compiler at -O3 on its own (through nvcc it would get
@@ -171,12 +171,12 @@ f12resconv: f12resconv.cpp safetensors.cpp safetensors.h convert_common.h core/w
 clean:
 	rm -f libstbl.so ent_decode.o kc10_gpu.o kc10_engine.o $(QW_ARCHA_SRCS:.cu=.o)
 
-$(QW_ARCHA_OBJS): %.o: %.cu $(KERNEL_HDRS) kernels.h $(BACKEND_STAMP) $(wildcard models/qwen4_exp/*.h models/qwen4_exp/*.cuh)
+$(QW_ARCHA_OBJS): %.o: %.cu $(KERNEL_HDRS) kernels.h build/backend $(wildcard models/qwen4_exp/*.h models/qwen4_exp/*.cuh)
 	$(NVCC) $(patsubst -arch=%,-arch=$(QW_ARCH),$(FLAGS)) -c $< -o $@
 
 # Keep kc10 launch stubs and their guards out of the baseline device objects.
-kc10_gpu.o: kc10_gpu.cu core/kc10_layout.h core/kc11_meta.h core/kc10_api.h kernels.h ops/common.cuh $(BACKEND_STAMP)
+kc10_gpu.o: kc10_gpu.cu core/kc10_layout.h core/kc11_meta.h core/kc10_api.h kernels.h ops/common.cuh build/backend
 	$(NVCC) $(FLAGS) -c $< -o $@
 
-kc10_engine.o: kc10_engine.cu core/kc10_engine.h core/kc10_reader_view.h core/kc11_reader.cuh core/gdec_reader.cuh core/gdec_api.h core/kc10_layout.h core/kc10_api.h core/ent_format.h kernels.h models/glm5_next/kernels.h models/glm5_next/batch_p7.cuh $(BACKEND_STAMP)
+kc10_engine.o: kc10_engine.cu core/kc10_engine.h core/kc10_reader_view.h core/kc11_reader.cuh core/gdec_reader.cuh core/gdec_api.h core/kc10_layout.h core/kc10_api.h core/ent_format.h kernels.h models/glm5_next/kernels.h models/glm5_next/batch_p7.cuh build/backend
 	$(NVCC) $(FLAGS) -c $< -o $@
