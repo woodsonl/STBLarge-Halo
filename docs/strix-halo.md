@@ -47,7 +47,7 @@ Follow-up software kernels, specified in issue #8: NVFP4 routed experts, MXFP8 d
 ## Known numeric differences from CUDA
 
 - FP8 activation scales use IEEE division (`__fdiv_rn`) instead of `div.full.f32`. The scale can differ in the last ulp, which can flip an activation code at a rounding boundary. The same applies to the router softmax helpers (`exp2f` and `__frcp_rn` in place of the PTX approximations). Tokens can therefore differ from a DGX Spark run. The validation run (#10) compares against the official implementation and its own self-comparison to size this.
-- The software E4M3 codec (used when `<hip/hip_fp8.hpp>` is absent) is exact: decode is exact for every code including -0.0, encode rounds to nearest even and saturates at 448. `stbl/test_e4m3_codec.cpp` proves it against an independent oracle (200k cases). When the HIP FP8 header exists, the native type is used instead.
+- The software E4M3 codec (used when `<hip/hip_fp8.h>` is absent; a lone 6.x `<hip/hip_fp8.hpp>` is not trusted for the native typedefs) is exact: decode is exact for every code including -0.0, encode rounds to nearest even and saturates at 448. `stbl/test_e4m3_codec.cpp` proves it against an independent oracle (200k cases). When the HIP FP8 header exists, the native type is used instead.
 - Prefill on HIP runs the exact GEMV arithmetic (forwards of at most 8 positions) with default settings, so prefill and decode agree with each other by construction. The tensor prefill paths that normally run are the excluded ones. Forcing `STBL_PREFILL_LAYERWISE=1` instead throws from the prefill-tree stub at prefill time; graphs by contrast are forced off regardless of `STBL_GRAPH`.
 
 ## Known costs
@@ -58,4 +58,17 @@ Follow-up software kernels, specified in issue #8: NVFP4 routed experts, MXFP8 d
 
 ## Validation status
 
-Not yet run on gfx1151 hardware. Issue #10 owns the run: clean HIP build, kernel and layer tests, token comparison against the official implementation (with its self-comparison beside it), bench short check, serve smoke, and the Docker smoke. Its results replace the "not yet measured" notes on this page. Until then, treat the HIP build as unproven on hardware: the CUDA side is proven unchanged (identical build commands, guard-only diffs), and the HIP side is proven only to the level of dry runs, host syntax checks, and CPU oracle tests.
+Not yet run on gfx1151 hardware. Issue #10 owns the run: clean HIP build, kernel and layer tests, token comparison against the official implementation (with its self-comparison beside it), bench short check, serve smoke, and the Docker smoke. `scripts/validate_halo.sh` runs that sequence end to end (the Docker smoke is opt-in via `--docker`) and writes `report.md` plus per-step logs under its output directory (use `--dry-run` to print the planned commands without executing). Its results replace the "not yet measured" notes on this page. Until then, treat the HIP build as unproven on hardware: the CUDA side is proven unchanged (identical build commands, guard-only diffs), and the HIP side is proven only to the level of dry runs, host syntax checks, and CPU oracle tests.
+
+### First-compile audit (static, ROCm 7.2.1 headers)
+
+The compat shim was audited against the installed ROCm 7.2.1 headers (read from the `rocm-7.2.1` tag of ROCm/rocm-systems; the fetched headers are not committed, and the pinned Docker tag `rocm/dev-ubuntu-24.04:7.2.1` was confirmed to exist). No compile ran; this is a spelling-level check, and the first `hipcc` build in the #10 run remains the real test.
+
+Found and fixed:
+
+- ROCm 7 renamed the float16 headers (`hip_fp16.hpp` to `hip_fp16.h`, likewise FP8), and the BF16 conversions moved to `hip_bf16.h`. The shim includes `hip_bf16.h` on ROCm 7 and falls back to the 6.x `hip_bfloat16.hpp` name; the legacy `hip_bfloat16.h` type (member `data`) is never included.
+- The shared-memory opt-in device attribute is `hipDeviceAttributeSharedMemPerBlockOptin` in HIP, not the CUDA-shaped name the shim mapped. Any current callers sit in excluded units, so nothing compiled for HIP referenced the wrong name yet; the mapping is corrected anyway.
+
+Verified present at 7.2.1: every other runtime name the shim maps (graph instantiate-with-flags, event-record-with-flags, occupancy, capture status, the `hipDeviceAttribute*` values used, `hipFuncAttributes`); the plain `__hip_fp8_e4m3` struct with `__x`, a float constructor, `operator float`, and `__hip_fp8x2_storage_t` — the `_fnuz` variant is a different format and is never mapped; `__float2bfloat16` (no `_rn` suffix), `__bfloat162float`, `__bfloat16_as_ushort`. When `<hip/hip_fp8.h>` is present the native type is used; otherwise the software codec runs. The CPU oracle test for that codec passes under local fake header sets for the software-codec cases (legacy names, and ROCm 7 names without an FP8 header), and the ROCm 7 include chain compiles against a fake native FP8 header. The fake headers are not committed; the first real compile is part of the #10 run.
+
+Still unconfirmed until the first compile: the warp shuffle and ballot declarations (they appear in no fetched HIP header; ROCm's own BF16 header calls the integer overloads, so the device compiler provides them, and the kernels' three-argument default-width form is assumed), and `__grid_constant__` (dropped by macro in the shim, so its native spelling does not matter). Signature-level mismatches that a name grep cannot see remain possible everywhere.
