@@ -107,42 +107,63 @@ class Host:
             return None
 
     def agents(self):
-        """GPU agent names from rocminfo / rocm_agent_enumerator (["gfx1151", ...]), or a reason string."""
-        rocm = self.env.get("ROCM_HOME", "/opt/rocm")
-        probes = [[shutil.which("rocminfo")], [os.path.join(rocm, "bin/rocminfo")], [os.path.join(rocm, "bin/rocm_agent_enumerator"), "-t", "GPU"]]
+        """GPU agent names from rocminfo / rocm_agent_enumerator (["gfx1151", ...]); an empty list when
+        every probe ran and found none, or a reason string when a probe itself failed."""
+        rocm = self.env.get("ROCM_HOME") or "/opt/rocm"
+        probes = [[shutil.which("rocminfo")], [os.path.join(rocm, "bin/rocminfo")],
+                  [os.path.join(rocm, "bin/rocm_agent_enumerator"), "-t", "GPU"]]
+        reason = None
         for cmd in probes:
-            if not cmd[0] or ("/" in cmd[0] and not os.path.exists(cmd[0])):
+            if not cmd[0] or not os.access(cmd[0], os.X_OK):
                 continue
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             except (OSError, subprocess.TimeoutExpired) as e:
-                return f"{os.path.basename(cmd[0])}: {type(e).__name__}"
+                reason = f"{os.path.basename(cmd[0])}: {type(e).__name__}"
+                continue
             names = list(dict.fromkeys(re.findall(r"gfx[0-9]+[a-z]*", r.stdout or "")))
             if names:
                 return names
-        return "rocminfo and rocm_agent_enumerator printed no GPU agent"
+        return reason if reason else []
 
     def rocm_version(self):
         """The ROCm version ("7.2.1") from hipconfig or ROCM_HOME's version file, or None."""
-        exe = shutil.which("hipconfig")
-        if exe:
+        rocm = self.env.get("ROCM_HOME") or "/opt/rocm"
+        for exe in (shutil.which("hipconfig"), os.path.join(rocm, "bin/hipconfig")):
+            if not exe or not os.access(exe, os.X_OK):
+                continue
             try:
                 r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
-                v = r.stdout.strip().splitlines()[:1]
-                if r.returncode == 0 and v and re.match(r"\d+\.\d+", v[0]):
-                    return v[0]
             except (OSError, subprocess.TimeoutExpired):
-                pass
-        v = (self.read(os.path.join(self.env.get("ROCM_HOME", "/opt/rocm"), ".info/version")) or "").strip()
-        return v.splitlines()[0] if v and re.match(r"\d+\.\d+", v) else None
+                continue
+            m = re.search(r"\d+\.\d+\.\d+|\d+\.\d+", r.stdout or "")
+            if r.returncode == 0 and m:
+                return m.group(0)
+        v = (self.read(os.path.join(rocm, ".info/version")) or "").strip()
+        m = re.search(r"\d+\.\d+\.\d+|\d+\.\d+", v)
+        return m.group(0) if m else None
 
     def hip_lib_error(self):
-        """None when libamdhip64 loads, else the error text."""
-        try:
-            ctypes.CDLL("libamdhip64.so")
-            return None
-        except OSError as e:
-            return str(e)
+        """None when the ROCm runtime library loads, else the error text. Tries the versioned sonames
+        a runtime-only install ships (libamdhip64.so.6) and $ROCM_HOME/lib, not just the dev symlink."""
+        rocm = self.env.get("ROCM_HOME") or "/opt/rocm"
+        err = "libamdhip64.so: cannot open shared object file"
+        for name in ("libamdhip64.so", "libamdhip64.so.6", "libamdhip64.so.1",
+                     os.path.join(rocm, "lib/libamdhip64.so"), os.path.join(rocm, "lib/libamdhip64.so.6"),
+                     os.path.join(rocm, "lib/libamdhip64.so.1")):
+            try:
+                ctypes.CDLL(name)
+                return None
+            except OSError as e:
+                err = str(e)
+        return err
+
+    def has_tool(self, name):
+        """True when a compiler binary is on PATH or in its *_HOME/bin (the Makefile's detection)."""
+        home = self.env.get("CUDA_HOME") if name == "nvcc" else self.env.get("ROCM_HOME")
+        home = home or ("/usr/local/cuda" if name == "nvcc" else "/opt/rocm")
+        path = (self.env.get("PATH") or os.environ.get("PATH", "")).split(os.pathsep)
+        return any(os.access(os.path.join(d, name), os.X_OK) for d in [*path, os.path.join(home, "bin")])
 
     def lib_error(self, lib):
         try:
@@ -307,8 +328,10 @@ class Doctor:
             if isinstance(agents, list) and agents:
                 return self.gpu_rocm(agents)
             fix = "docker run ... --gpus all (docs/docker.md)" if self.container else "the NVIDIA driver and its nvidia-smi"
+            rocm_note = (f"; ROCm probes failed ({agents})" if isinstance(agents, str)
+                         else "; no ROCm GPU agent either (on Strix Halo: ROCm + GPU_BACKEND=hip)")
             return self.add("FAIL", "GPU", (smi or "nvidia-smi lists no GPU") + (f"; {drv[0].strip()}" if drv else "") +
-                            "; no ROCm GPU agent either (on Strix Halo: ROCm + GPU_BACKEND=hip)", fix,
+                            rocm_note, fix,
                             "the engine runs on an NVIDIA GPU (stbl/Makefile:1-5)")
         name, cc, dv = smi[0]
         cv = self.h.cuda_driver()
@@ -333,14 +356,15 @@ class Doctor:
 
     def library(self):
         lib = self.h.lib
+        # The HIP build suggestion mirrors the Makefile's auto-detect: hipcc present and nvcc absent.
+        hip_only = self.h.has_tool("hipcc") and not self.h.has_tool("nvcc")
+        plain = f"make -C {HERE} (on this machine)"
+        hip_fix = f"make -C {HERE} GPU_BACKEND=hip (the HIP build this machine's ROCm stack needs)"
         if not os.path.isfile(lib):
-            return self.add("FAIL", "engine library", f"{lib} is not built", f"make -C {HERE}", "stbl/run.py:65-79")
+            return self.add("FAIL", "engine library", f"{lib} is not built", hip_fix if hip_only else plain, "stbl/run.py:65-79")
         e = self.h.lib_error(lib)
         if e:
-            fix = f"make -C {HERE} (on this machine)"
-            if self.h.hip_lib_error() is None and not self.h.cuda_driver():
-                fix = f"make -C {HERE} GPU_BACKEND=hip (the HIP build this machine's ROCm stack needs)"
-            return self.add("FAIL", "engine library", f"{lib} does not load ({e})", fix, "stbl/run.py:65-79")
+            return self.add("FAIL", "engine library", f"{lib} does not load ({e})", hip_fix if hip_only else plain, "stbl/run.py:65-79")
         self.add("ok", "engine library", lib)
 
     def memory(self):
