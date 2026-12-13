@@ -81,9 +81,11 @@ To give a repo id, also mount the Hugging Face cache (`-v ~/.cache/huggingface:/
 On AMD Strix Halo there is no NVIDIA device to reserve. The HIP image builds from `Dockerfile.hip` on the ROCm base image, and the container talks to the host kernel driver through `/dev/kfd` and `/dev/dri`:
 
 ```bash
+M=/path/to/model
+mkdir -p ~/.cache/stblarge
 docker build -f Dockerfile.hip -t stblarge-hip .
 docker run --rm --device=/dev/kfd --device=/dev/dri \
-  --group-add "$(stat -c %g /dev/dri/renderD128)" \
+  --group-add "$(stat -c %g /dev/dri/renderD*)" --group-add "$(stat -c %g /dev/kfd)" \
   --init --hostname stblarge --user "$(id -u):$(id -g)" \
   --ulimit memlock=-1 --security-opt seccomp=docker/seccomp-io_uring.json \
   -p 127.0.0.1:8008:8008 -v "$M:$M:ro" \
@@ -93,7 +95,7 @@ docker run --rm --device=/dev/kfd --device=/dev/dri \
 
 Notes:
 
-- The render node name varies by machine. Find yours with `ls /dev/dri/` (usually `renderD128`) and pass that node's group ID to `--group-add`, as above. Do not hardcode the example. The compose form in `docker-compose.hip.yml` names the `render` and `video` groups instead; it works when those group names resolve inside the image.
+- The render node name varies by machine. Find yours with `ls /dev/dri/` (usually `renderD128`) and pass that node's group ID to `--group-add`, as above (`renderD*` in the example). `/dev/kfd` can also need its node's group; the example adds both. The compose form takes the render group ID from `STBL_RENDER_GID` (`stat -c %g /dev/dri/renderD*` on the host), because group names resolve inside the image, where the ID can differ from the host's.
 - The seccomp profile and the `memlock` ulimit are the same as on DGX Spark. Without the seccomp flag the load fails naming io_uring, as it does on CUDA containers.
 - The build sets `HIP_ARCH=gfx1151` explicitly because no GPU is visible during `docker build`, the same reason the CUDA image sets `ARCH=sm_121`.
 - Not yet measured: host-vs-container tokens and speed on Strix Halo hardware. The validation run for the HIP port records them here when it happens. Until then, treat container numbers as unmeasured.

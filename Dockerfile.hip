@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # STBLarge on AMD Strix Halo (gfx1151, ROCm/HIP). See the Strix Halo section of docs/docker.md.
 # Build: docker build -f Dockerfile.hip -t stblarge-hip .
-ARG ROCM_TAG=latest
+# Pinned: a floating tag can change hipcc or drop gfx1151 between rebuilds. Update only with a validation run (#10 in the port series).
+ARG ROCM_TAG=7.2.1
 
 # ---- build: the engine library, the converters, the Python package
 FROM rocm/dev-ubuntu-24.04:${ROCM_TAG} AS build
@@ -19,7 +20,8 @@ RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -e .
 ARG STBL_REVISION=
 RUN echo "${STBL_REVISION}" > stbl/REVISION
 
-# ---- run: no compiler; the ROCm runtime comes from the host kernel stack (/dev/kfd), libs from this image
+# ---- run: same base image (the CUDA image does the same); only python3 and make are added. The ROCm
+# runtime comes from this image, the GPU driver from the host kernel through /dev/kfd.
 FROM rocm/dev-ubuntu-24.04:${ROCM_TAG}
 # make: stblarge checks the converters are built before it converts (they are, so it compiles nothing).
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
