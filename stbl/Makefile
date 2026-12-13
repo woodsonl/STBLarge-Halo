@@ -23,7 +23,7 @@ ifeq ($(HIP_ARCH),)
 $(error GPU_BACKEND=hip but no GPU agent found: rocminfo, $(ROCM_HOME)/bin/rocminfo and $(ROCM_HOME)/bin/rocm_agent_enumerator printed no gfx name; set HIP_ARCH=gfx1151 to build for Strix Halo anyway)
 endif
 endif
-FLAGS = -O2 -std=c++17 --offload-arch=$(HIP_ARCH) -Xcompiler -fPIC -I. -DSTBL_HIP=1
+FLAGS = -O2 -std=c++17 --offload-arch=$(HIP_ARCH) -Xcompiler -fPIC -I. -Ihipcompat -DSTBL_HIP=1
 GPU_LIBS = -lamdhip64
 # PTX tensor units with no gfx1151 equivalent (issue: kernel gating). Excluded from the HIP link; their entry
 # points come from core/hip_stubs.cpp, which fails them clearly. The CUDA lists below keep every unit.

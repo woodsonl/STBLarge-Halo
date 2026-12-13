@@ -342,7 +342,11 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
             throw std::runtime_error(why);
         }
     }
+#ifdef STBL_HIP
+    CK(cudaMalloc((void **)&m->d_pos, 4));
+#else
     CU(cuMemAlloc(&m->d_pos, 4));
+#endif
     state_build(m);  // every state buffer exists now (the draft head's too)
     {
         size_t ulog, uring;
