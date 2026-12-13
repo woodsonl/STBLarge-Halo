@@ -4,6 +4,8 @@
 // and pure helpers (buffer sizes, log strings, no-image vision answers) keep their exact behavior.
 // Nothing here computes a model result. The CUDA build never compiles this file.
 #include "kernels.h"
+#include "core/gdec_gt.h"  // kc14_make_tables below: gdec_build_gt is host-only and portable
+#include "ops/common.cuh"  // k_pf_strided below: warp_sum/e8m0/to_f32/bf16r/GRID
 #include "core/kc10_api.h"
 #include "core/p7c_api.h"
 #include "models/hy_v4_flash/kernels.h"
@@ -29,12 +31,90 @@ extern "C" void stbl_pf_tree(const void *mats, int nmats, int max_cols, int fmt,
     throw std::runtime_error("stbl_hip_stub: stbl_pf_tree is not available in the HIP build (PTX tensor instructions gfx1151 does not have; see docs/strix-halo.md)");
 }
 
-extern "C" int stbl_pf_mat_bytes(void) {
-    throw std::runtime_error("stbl_hip_stub: stbl_pf_mat_bytes is not available in the HIP build (PTX tensor instructions gfx1151 does not have; see docs/strix-halo.md)");
+// PfMat replicated from ops/prefill_tree.cu:14 (six pointers + int): pf_alloc sizes records with this
+// count at load even when the tree itself never runs, so it must return the size, not throw.
+struct PfMatHip {
+    const uint8_t *w, *s;
+    const float *x;
+    const int *xi;
+    void *y;
+    const int *yi;
+    int n;
+};
+static_assert(sizeof(PfMatHip) == 56, "PfMat layout drifted from ops/prefill_tree.cu (stbl_pf_mat_bytes)");
+extern "C" int stbl_pf_mat_bytes(void) { return (int)sizeof(PfMatHip); }
+
+// k_pf_strided copied from ops/prefill_tree.cu (plain scalar kernel, no PTX): kept callers
+// (head_rows unaligned decode, prefill_ops, router gates) need the working kernel on HIP, and it is
+// bit-identical to the CUDA one because the code is the same.
+// Lane-strided GEMM, the arithmetic of k_gemv_bf16 / k_gemv_f32 / k_gemv_wide_n / k_gemv_fp8w_n / k_hc_dot per column:
+// lane l's FMA chain over the values l, l + 32, ... in order, then the warp's xor-butterfly. A warp computes 8 rows x 8
+// columns, its lanes the 32 chains of each; the block's 8 warps take 8 row groups of the same 8 columns. Weights: W =
+// float, __nv_bfloat16, or uint8_t (e4m3 with an e8m0 scale per 32 x 32 tile, value e4m3 * 2^s, the BF16 copy's value).
+// Column c reads x + c * ldx (+ (r / group_rows) * k for row r when group_rows > 0) and writes y + c * ldy + r.
+template <typename W, int NC>  // NC columns per warp
+__global__ void __launch_bounds__(256) k_pf_strided(float *y, const W *w, const uint8_t *scale, const float *x, int ldx,
+                                                    int ldy, int rows, int k, int n, int round_out, int group_rows) {
+    const int warp = threadIdx.x / 32, lane = threadIdx.x & 31;
+    const int r0 = (blockIdx.y * 8 + warp) * 8, c0 = blockIdx.x * NC;
+    if (r0 >= rows) return;
+    float acc[8][NC] = {};
+    const float *xc[NC];
+#pragma unroll
+    for (int c = 0; c < NC; c++) xc[c] = x + (size_t)min(c0 + c, n - 1) * ldx + (group_rows > 0 ? (size_t)(r0 / group_rows) * k : 0);
+    const W *wr[8];
+#pragma unroll
+    for (int r = 0; r < 8; r++) wr[r] = w + (size_t)min(r0 + r, rows - 1) * k;
+    // FP8: the 8 rows share one 32 x 32 scale tile (rows % 8 == 0 within a tile), one scale per 32 values
+    const uint8_t *sr = sizeof(W) == 1 ? scale + (size_t)(min(r0, rows - 1) / 32) * (k / 32) : nullptr;
+    for (int i = lane; i < k; i += 32) {
+        float wv[8], xv[NC];
+        float s = 1.f;
+        if constexpr (sizeof(W) == 1) s = e8m0(sr[i / 32]);
+#pragma unroll
+        for (int r = 0; r < 8; r++) {
+            if constexpr (sizeof(W) == 1) wv[r] = e4m3_value(wr[r][i]) * s;
+            else wv[r] = to_f32(wr[r][i]);
+        }
+#pragma unroll
+        for (int c = 0; c < NC; c++) xv[c] = xc[c][i];
+#pragma unroll
+        for (int r = 0; r < 8; r++)
+#pragma unroll
+            for (int c = 0; c < NC; c++) acc[r][c] = fmaf(xv[c], wv[r], acc[r][c]);
+    }
+#pragma unroll
+    for (int r = 0; r < 8; r++)
+#pragma unroll
+        for (int c = 0; c < NC; c++) {
+            const float a = warp_sum(acc[r][c]);
+            if (lane == (r * NC + c) % 32 && r0 + r < rows && c0 + c < n) y[(size_t)(c0 + c) * ldy + r0 + r] = round_out ? bf16r(a) : a;
+        }
 }
 
-extern "C" void stbl_pf_strided(float *y, const void *w, int wtype, const void *scale, const float *x, int ldx, int ldy, int rows, int k, int n, int round_out, int group_rows, cudaStream_t st) {
-    throw std::runtime_error("stbl_hip_stub: stbl_pf_strided is not available in the HIP build (PTX tensor instructions gfx1151 does not have; see docs/strix-halo.md)");
+extern "C" void stbl_pf_strided(float *y, const void *w, int wtype, const void *scale, const float *x, int ldx, int ldy, int rows, int k,
+                     int n, int round_out, int group_rows, cudaStream_t st) {
+    const int sx = stbl_pf_strided_x(y, w, wtype, scale, x, ldx, ldy, rows, k, n, round_out, group_rows, st);
+    if (sx == 2) return;
+    static const int snc = [] {
+        const char *e = getenv("STBL_PF_SNC");
+        return e && e[0] ? atoi(e) : 0;
+    }();
+    const int nc = snc == 8 || snc == 16 ? snc : wtype == 2 ? 8 : 16;
+    // No L1 carveout here: the CUDA entry sets it for k_pf_tree2's shared use; HIP has no equivalent and
+    // this kernel takes no dynamic shared memory.
+#define PFS(W, NC) k_pf_strided<W, NC><<<dim3(GRID(n, NC), GRID(rows, 64)), 256, 0, st>>>(y, (const W *)w, (const uint8_t *)scale, x, ldx, ldy, rows, k, n, round_out, group_rows)
+    if (nc == 8) {
+        if (wtype == 0) PFS(float, 8);
+        else if (wtype == 1) PFS(__nv_bfloat16, 8);
+        else PFS(uint8_t, 8);
+    } else {
+        if (wtype == 0) PFS(float, 16);
+        else if (wtype == 1) PFS(__nv_bfloat16, 16);
+        else PFS(uint8_t, 16);
+    }
+#undef PFS
+    if (sx == 3) stbl_pf_strided_x_check(y, w, wtype, scale, x, ldx, ldy, rows, k, n, round_out, group_rows, st);
 }
 
 extern "C" void stbl_act_quant_b128(float *dst, size_t ds, const float *x, size_t xs, int k, int n, cudaStream_t st) {
@@ -110,7 +190,7 @@ extern "C" uint64_t stbl_kc11_index(const uint8_t *w, int rows, int k, uint8_t *
 }
 
 extern "C" void stbl_kc14_make_tables(const void *tables, int n, uint32_t *out) {
-    throw std::runtime_error("stbl_hip_stub: stbl_kc14_make_tables is not available in the HIP build (PTX tensor instructions gfx1151 does not have; see docs/strix-halo.md)");
+    for (int i = 0; i < n; ++i) gdec_build_gt(static_cast<const ent::Table *>(tables)[i], out + size_t(i) * 2048);
 }
 
 extern "C" void stbl_p7c_lay(uint64_t rows, uint64_t k, uint64_t ecap, uint64_t cs, uint64_t *out5) {
