@@ -17,8 +17,18 @@
 // the HIP link excludes them and core/hip_stubs.cpp fails their entry points clearly.
 #pragma once
 #ifdef STBL_HIP
-#include <hip/hip_bfloat16.hpp>
 #include <hip/hip_runtime.h>
+// ROCm 7 renamed the float16 headers and moved the BF16 conversions into hip_bf16.h (the
+// __hip_bfloat16 type with its __x member lives there; the legacy hip_bfloat16.h type has a
+// `data` member instead). Accept both spellings; audited against the ROCm 7.2.1 headers
+// (docs/strix-halo.md, "First-compile audit").
+#if __has_include(<hip/hip_bf16.h>)
+#include <hip/hip_bf16.h>
+#elif __has_include(<hip/hip_bfloat16.hpp>)
+#include <hip/hip_bfloat16.hpp>
+#else
+#error "STBL HIP build needs <hip/hip_bf16.h> (ROCm 7+) or <hip/hip_bfloat16.hpp> (ROCm 6.x) for __hip_bfloat16"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -61,7 +71,7 @@ inline hipError_t stbl_hip_event_record_flags(hipEvent_t e, hipStream_t st, int 
 #define cudaGetDeviceProperties hipGetDeviceProperties
 #define cudaDeviceGetAttribute hipDeviceGetAttribute
 #define cudaDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
-#define cudaDevAttrMaxSharedMemoryPerBlockOptin hipDeviceAttributeMaxSharedMemoryPerBlockOptin
+#define cudaDevAttrMaxSharedMemoryPerBlockOptin hipDeviceAttributeSharedMemPerBlockOptin  // HIP's enum name (verified at ROCm 7.2.1)
 #define cudaDevAttrMaxThreadsPerMultiProcessor hipDeviceAttributeMaxThreadsPerMultiProcessor
 #define cudaMemGetInfo hipMemGetInfo
 #define cudaMemset hipMemset
@@ -131,13 +141,27 @@ enum { CUDA_SUCCESS = 0 };
 // rounding conversion without the _rn suffix; the macro after the include is safe either way.
 typedef __hip_bfloat16 __nv_bfloat16;
 #define __float2bfloat16_rn __float2bfloat16
-#if __has_include(<hip/hip_fp16.hpp>)
+#if __has_include(<hip/hip_fp16.h>)
+#include <hip/hip_fp16.h>  // ROCm 7+ spelling
+#elif __has_include(<hip/hip_fp16.hpp>)
 #include <hip/hip_fp16.hpp>
+#else
+#error "STBL HIP build needs <hip/hip_fp16.h> (ROCm 7+) or <hip/hip_fp16.hpp> (ROCm 6.x) for __half"
 #endif
-#if __has_include(<hip/hip_fp8.hpp>)
-#include <hip/hip_fp8.hpp>
+// Native FP8 only from <hip/hip_fp8.h>: verified at ROCm 7.2.1 to offer the plain (non-fnuz)
+// __hip_fp8_e4m3 with an __x member, a float constructor, operator float, and
+// __hip_fp8x2_storage_t — everything ops/common.cuh uses. The _fnuz variant is a different
+// format (bias and saturation differ) and is never mapped. A lone 6.x <hip/hip_fp8.hpp> is NOT
+// trusted for the typedefs (its type menu was not verified); the exact software codec below
+// runs instead.
+#if __has_include(<hip/hip_fp8.h>)
+#include <hip/hip_fp8.h>
+#define STBL_HIP_FP8_NATIVE 1
+#endif
+#ifdef STBL_HIP_FP8_NATIVE
 typedef __hip_fp8_e4m3 __nv_fp8_e4m3;
 typedef __hip_fp8x2_storage_t __nv_fp8x2_storage_t;
+#undef STBL_HIP_FP8_NATIVE
 #else
 // Software E4M3 (bias 7, S.1111.111 = NaN): every finite E4M3 value is exact in binary32, and
 // the float->code direction rounds to nearest even, saturating at +-448 (the codes' in-range
