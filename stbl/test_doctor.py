@@ -59,6 +59,7 @@ class Fake(doctor.Host):
                     f.write(text)
         self.a = {"sys": ("Linux", "6.17.0-test", "aarch64"), "page": 4096, "memlock": (-1, -1), "uring": 0,
                   "smi": [("NVIDIA GB10", "12.1", "580.178.04")], "cudav": 13000, "lib_error": None, "odirect": 0,
+                  "agents": "no ROCm GPU agent found", "rocmv": None, "hip_error": "libamdhip64.so: cannot open shared object file",
                   "py": (3, 12, 3), "pkgs": {"tokenizers": "0.22.2", "numpy": "2.5.3", "huggingface_hub": "0.36.2", "torch": "2.15.0",
                                              "transformers": "4.57.6", "sympy": "1.14.0", "safetensors": "0.8.0", "pillow": "12.3.0"},
                   "host": "spark-test", "user": "someone", **kw}
@@ -70,6 +71,9 @@ class Fake(doctor.Host):
     def uring(self): return self.a["uring"]
     def smi(self): return self.a["smi"]
     def cuda_driver(self): return self.a["cudav"]
+    def agents(self): return self.a["agents"]
+    def rocm_version(self): return self.a["rocmv"]
+    def hip_lib_error(self): return self.a["hip_error"]
     def lib_error(self, lib): return self.a["lib_error"]
     def o_direct(self, path): return self.a["odirect"]
     def package(self, name): return self.a["pkgs"].get(name)
@@ -206,6 +210,15 @@ c, r, _ = rows(Fake("cu12", cudav=12080))
 check("driver CUDA 12.8, toolkit 13.0.3: FAIL", c == 2 and r["GPU"]["status"] == "FAIL" and "13.0.3" in r["GPU"]["now"], r["GPU"])
 c, r, _ = rows(Fake("cu131", toolkit="13.1.0"))
 check("driver CUDA 13.0, toolkit 13.1: ok (same major)", r["GPU"]["status"] == "ok", r["GPU"])
+c, r, _ = rows(Fake("halo", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None))
+check("gfx1151 + ROCm: GPU ok", r["GPU"]["status"] == "ok" and "gfx1151" in r["GPU"]["now"] and "7.2.1" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("halo_nolib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1"))
+check("gfx1151 without libamdhip64: FAIL names it", r["GPU"]["status"] == "FAIL" and "libamdhip64" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("wrong_agent", smi="nvidia-smi not found", cudav=None, agents=["gfx1030"], rocmv="6.4.0", hip_error=None))
+check("non-gfx1151 agent: FAIL names it", r["GPU"]["status"] == "FAIL" and "gfx1030" in r["GPU"]["now"], r["GPU"])
+c, r, _ = rows(Fake("halo_badlib", smi="nvidia-smi not found", cudav=None, agents=["gfx1151"], rocmv="7.2.1", hip_error=None,
+                    lib_error="libamdhip64.so: undefined symbol"))
+check("HIP library load error: fix names GPU_BACKEND=hip", "GPU_BACKEND=hip" in r["engine library"]["fix"], r["engine library"])
 
 c, r, _ = rows(Fake("nolib", built=False))
 check("library not built: FAIL, make", c == 2 and r["engine library"]["fix"].startswith("make -C"), r["engine library"])

@@ -1,6 +1,7 @@
 """stblarge doctor: what this machine (and, given MODEL, a model's files) has of what the engine needs. Read-only: it reads
 files under /proc, /sys and the state directory, opens and closes one io_uring and one O_DIRECT descriptor, loads the engine
-library and the driver's libcuda, and runs nvidia-smi; it writes nothing, needs no root and uses no network. A check that is
+library and the driver's libcuda (or probes ROCm's agents and libamdhip64 on a machine with no nvidia-smi), and runs
+nvidia-smi; it writes nothing, needs no root and uses no network. A check that is
 not met prints the command that fixes it, for the user to run.
 
   stblarge doctor [MODEL] [--json]
@@ -104,6 +105,44 @@ class Host:
             return v.value if ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(v)) == 0 else None
         except (OSError, AttributeError):
             return None
+
+    def agents(self):
+        """GPU agent names from rocminfo / rocm_agent_enumerator (["gfx1151", ...]), or a reason string."""
+        rocm = self.env.get("ROCM_HOME", "/opt/rocm")
+        probes = [[shutil.which("rocminfo")], [os.path.join(rocm, "bin/rocminfo")], [os.path.join(rocm, "bin/rocm_agent_enumerator"), "-t", "GPU"]]
+        for cmd in probes:
+            if not cmd[0] or ("/" in cmd[0] and not os.path.exists(cmd[0])):
+                continue
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return f"{os.path.basename(cmd[0])}: {type(e).__name__}"
+            names = list(dict.fromkeys(re.findall(r"gfx[0-9]+[a-z]*", r.stdout or "")))
+            if names:
+                return names
+        return "rocminfo and rocm_agent_enumerator printed no GPU agent"
+
+    def rocm_version(self):
+        """The ROCm version ("7.2.1") from hipconfig or ROCM_HOME's version file, or None."""
+        exe = shutil.which("hipconfig")
+        if exe:
+            try:
+                r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+                v = r.stdout.strip().splitlines()[:1]
+                if r.returncode == 0 and v and re.match(r"\d+\.\d+", v[0]):
+                    return v[0]
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        v = (self.read(os.path.join(self.env.get("ROCM_HOME", "/opt/rocm"), ".info/version")) or "").strip()
+        return v.splitlines()[0] if v and re.match(r"\d+\.\d+", v) else None
+
+    def hip_lib_error(self):
+        """None when libamdhip64 loads, else the error text."""
+        try:
+            ctypes.CDLL("libamdhip64.so")
+            return None
+        except OSError as e:
+            return str(e)
 
     def lib_error(self, lib):
         try:
@@ -246,12 +285,30 @@ class Doctor:
                             "unset STBL_UPLOAD_STAGE", "stbl/core/upload_stage.h:1-4; GitHub issue #1")
         self.add("ok", "page size", f"{page >> 10} KiB")
 
+    def gpu_rocm(self, agents):
+        """The GPU check on a ROCm machine (no nvidia-smi): the HIP build targets Strix Halo (gfx1151)."""
+        ver = self.h.rocm_version()
+        now = f"ROCm agents {', '.join(agents)}, ROCm {ver or 'unknown'}"
+        if "gfx1151" not in agents:
+            return self.add("FAIL", "GPU", now + ": no gfx1151 (Strix Halo) agent",
+                            "a Strix Halo GPU (gfx1151); the HIP build targets it (stbl/Makefile: GPU_BACKEND=hip)",
+                            "stbl/Makefile: the HIP build takes its arch from the detected agent")
+        he = self.h.hip_lib_error()
+        if he:
+            return self.add("FAIL", "GPU", now + f" (Strix Halo): libamdhip64.so does not load ({he})",
+                            "the ROCm runtime libraries (libamdhip64.so)", "stbl/Makefile: the HIP library links -lamdhip64")
+        self.add("ok", "GPU", now + " (Strix Halo); libamdhip64 loads")
+
     def gpu(self):
         smi = self.h.smi()
         drv = (self.h.read("/proc/driver/nvidia/version") or "").splitlines()[:1]
         if isinstance(smi, str) or not smi:
+            agents = self.h.agents()
+            if isinstance(agents, list) and agents:
+                return self.gpu_rocm(agents)
             fix = "docker run ... --gpus all (docs/docker.md)" if self.container else "the NVIDIA driver and its nvidia-smi"
-            return self.add("FAIL", "GPU", (smi or "nvidia-smi lists no GPU") + (f"; {drv[0].strip()}" if drv else ""), fix,
+            return self.add("FAIL", "GPU", (smi or "nvidia-smi lists no GPU") + (f"; {drv[0].strip()}" if drv else "") +
+                            "; no ROCm GPU agent either (on Strix Halo: ROCm + GPU_BACKEND=hip)", fix,
                             "the engine runs on an NVIDIA GPU (stbl/Makefile:1-5)")
         name, cc, dv = smi[0]
         cv = self.h.cuda_driver()
@@ -280,7 +337,10 @@ class Doctor:
             return self.add("FAIL", "engine library", f"{lib} is not built", f"make -C {HERE}", "stbl/run.py:65-79")
         e = self.h.lib_error(lib)
         if e:
-            return self.add("FAIL", "engine library", f"{lib} does not load ({e})", f"make -C {HERE} (on this machine)", "stbl/run.py:65-79")
+            fix = f"make -C {HERE} (on this machine)"
+            if self.h.hip_lib_error() is None and not self.h.cuda_driver():
+                fix = f"make -C {HERE} GPU_BACKEND=hip (the HIP build this machine's ROCm stack needs)"
+            return self.add("FAIL", "engine library", f"{lib} does not load ({e})", fix, "stbl/run.py:65-79")
         self.add("ok", "engine library", lib)
 
     def memory(self):
