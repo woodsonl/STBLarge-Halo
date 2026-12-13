@@ -17,9 +17,9 @@ Install ROCm for your distribution, then:
 make -C stbl GPU_BACKEND=hip
 ```
 
-Detection: `nvcc` on PATH or in `CUDA_HOME/bin` selects CUDA (a machine with both toolkits builds CUDA, exactly as before). `hipcc` on PATH or in `$(ROCM_HOME)/bin` selects HIP. The HIP arch comes from `rocminfo`, then `$(ROCM_HOME)/bin/rocminfo`, then `rocm_agent_enumerator`; pass `HIP_ARCH=gfx1151` to override, as the Docker build does. Missing `hipcc` or missing agent stops `make` with a message naming what is missing. `make clean` works with no GPU toolchain at all. Switching `GPU_BACKEND` rebuilds the library and the shared GPU objects: `build/backend` records the backend and moves whenever the value changes.
+Detection: `nvcc` on PATH or in `CUDA_HOME/bin` selects CUDA (a machine with both toolkits builds CUDA, exactly as before). `hipcc` on PATH or in `$(ROCM_HOME)/bin` selects HIP. The HIP arch comes from `rocminfo`, then `$(ROCM_HOME)/bin/rocminfo`, then `$(ROCM_HOME)/bin/rocm_agent_enumerator`; pass `HIP_ARCH=gfx1151` to override, as the Docker build does. Missing `hipcc` or missing agent stops `make` with a message naming what is missing. `make clean` works with no GPU toolchain at all. Switching `GPU_BACKEND` rebuilds the library and the shared GPU objects: `build/backend` records the backend and moves whenever the value changes.
 
-Force either backend explicitly with `GPU_BACKEND=cuda` or `GPU_BACKEND=hip`. An `NVCC` taken from the environment must belong to the selected backend; the other backend's compiler name stops the build instead of compiling with the wrong flags.
+Force either backend explicitly with `GPU_BACKEND=cuda` or `GPU_BACKEND=hip`. An `NVCC` taken from the environment must belong to the selected backend: the other backend's exact compiler name (`nvcc` under HIP, `hipcc` under CUDA) stops the build instead of compiling with the wrong flags. Wrapper names such as `ccache` pass.
 
 ## Per-model status
 
@@ -27,11 +27,11 @@ Decode means single-token steps. Prefill means prompt processing (see the cost n
 
 | Model | Decode | Prefill | Notes |
 |---|---|---|---|
-| DeepSeek-V4.1-Flash-1017 (default) | Portable kernels | Exact GEMV path (layerwise off) | The port's primary target. Vision tower gated: no cuBLAS encoder in the HIP build, text-only. |
+| DeepSeek-V4.1-Flash-1017 (default) | Portable kernels | Exact GEMV path (layerwise off by default) | The port's primary target. Vision tower gated: no cuBLAS encoder in the HIP build, text-only. |
 | Hy4-flash | Portable kernels | Exact GEMV path (layerwise off) | Xbatch prefill probes return off; the GEMV path runs. |
-| GLM-5.3-Flash | Gated at load | Gated at load | FP8B linears, FP8 experts, and FP8 attention quantization need PTX FP8 kernels. A BF16 GLM checkpoint is unsupported on either backend (`glm_config` requires an FP8 quantization config). |
+| GLM-5.3-Flash | Gated at load | Gated at load | FP8B linears and FP8 experts stop the load; FP8 attention quantization would throw at forward time as defense in depth behind those gates. All three need PTX FP8 kernels. A BF16 GLM checkpoint is unsupported on either backend (`glm_config` requires an FP8 quantization config). |
 | Qwen3.8-Flash-Next (BF16) | Gated at load | Gated at load | Decode attention (qk post, KV write, index, QSA) runs PTX BF16 tensor kernels with no software replacement yet. |
-| Qwen3.8-Flash-Next-NVFP4 (both repos) | Gated at load | Gated at load | NVFP4 experts and MXFP8 dense projections need block-scaled MMA. Same attention gate as above. |
+| Qwen3.8-Flash-Next-NVFP4 (local-inference-lab and huginnfork Abliterated repos) | Gated at load | Gated at load | NVFP4 experts and MXFP8 dense projections need block-scaled MMA. Same attention gate as above. |
 | Qwen4-35B-A3B | Gated at load | Gated at load | Runs the Qwen4Exp recipe, so both gates apply. |
 
 Gated means the load stops with a message naming the missing kernels. It never falls back to other weights or other math in silence.
@@ -40,20 +40,20 @@ Gated means the load stops with a message naming the missing kernels. It never f
 
 Portable (compiled by `hipcc` through `stbl/hip_compat.h`): the GEMV decode kernels and everything they call. Launch goes through plain stream launches. `pdl_wait()` and `pdl_prefetch()` are no-ops. FP8 pair decode in `gemv_n.cu` reads E4M3 bytes directly instead of the fp8x2 cvt intrinsic, same values and order.
 
-Excluded and stubbed (28 units): the layer-wise prefill tree, xsum, and FP8 GEMM prefill paths; GLM kc10/p7c and FP8B linears; Hy4 xbatch; Qwen NVFP4/MXFP8 experts and pipes, QSA attention, BF16/Q4 pipes, and vision; both vision towers. Two excluded-kernel replacements do run on HIP because their kernels are plain scalar code with no PTX: `stbl_pf_strided` (copied from `prefill_tree.cu`, bit-identical) and `stbl_kc14_make_tables` (the portable `gdec_build_gt` loop).
+Excluded and stubbed (28 units): the layer-wise prefill tree, xsum, and FP8 GEMM prefill paths, plus the prefill bench probes; GLM kc10/p7c and FP8B linears; Hy4 xbatch; Qwen NVFP4/MXFP8 experts and pipes, QSA attention, BF16/Q4 pipes, and vision; both vision towers. Two excluded-kernel replacements do run on HIP because their kernels are plain scalar code with no PTX: `stbl_pf_strided` (copied from `prefill_tree.cu`, bit-identical) and `stbl_kc14_make_tables` (the portable `gdec_build_gt` loop).
 
 Follow-up software kernels, specified in issue #8: NVFP4 routed experts, MXFP8 dense projections, and QSA attention. Each needs hardware verification against CUDA output before it can ungate its model.
 
 ## Known numeric differences from CUDA
 
-- FP8 activation scales use IEEE division (`__fdiv_rn`) instead of `div.full.f32`. The scale can differ in the last ulp, which can flip an activation code at a rounding boundary. The same applies to the router softmax helpers (`exp2f`, `__frcp_rn`, `__fsqrt_rn` in place of the PTX approximations). Tokens can therefore differ from a DGX Spark run. The validation run (#10) compares against the official implementation and its own self-comparison to size this.
+- FP8 activation scales use IEEE division (`__fdiv_rn`) instead of `div.full.f32`. The scale can differ in the last ulp, which can flip an activation code at a rounding boundary. The same applies to the router softmax helpers (`exp2f` and `__frcp_rn` in place of the PTX approximations). Tokens can therefore differ from a DGX Spark run. The validation run (#10) compares against the official implementation and its own self-comparison to size this.
 - The software E4M3 codec (used when `<hip/hip_fp8.hpp>` is absent) is exact: decode is exact for every code including -0.0, encode rounds to nearest even and saturates at 448. `stbl/test_e4m3_codec.cpp` proves it against an independent oracle (200k cases). When the HIP FP8 header exists, the native type is used instead.
-- Prefill on HIP runs the exact GEMV arithmetic (forwards of at most 8 positions), so prefill and decode agree with each other by construction. The tensor prefill paths that normally run are the excluded ones.
+- Prefill on HIP runs the exact GEMV arithmetic (forwards of at most 8 positions) with default settings, so prefill and decode agree with each other by construction. The tensor prefill paths that normally run are the excluded ones. Forcing `STBL_PREFILL_LAYERWISE=1` instead throws from the prefill-tree stub at prefill time; graphs by contrast are forced off regardless of `STBL_GRAPH`.
 
 ## Known costs
 
-- Prefill is slower than the tensor path by design on HIP: prompts run as forwards of 8 positions. Not yet measured on hardware. The validation run records prefill and decode tokens/s here.
-- No CUDA graphs, no direct slots, no band mapping, no wave pinning benefits. Each is a CUDA-only optimization with no unified-memory equivalent worth building.
+- Prefill is slower than the tensor path by design on HIP with default settings: prompts run as forwards of 8 positions. Not yet measured on hardware. The validation run records prefill and decode tokens/s here.
+- No CUDA graphs, no direct slots, and no band mapping. Each is a CUDA-only optimization with no unified-memory equivalent worth building. Wave pinning is not disabled on HIP; it runs as it does on CUDA.
 - Vision is text-only on HIP for every model.
 
 ## Validation status
