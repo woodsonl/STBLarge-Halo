@@ -17,7 +17,7 @@ endif
 endif
 NVCC ?= $(if $(shell command -v hipcc),hipcc,$(ROCM_HOME)/bin/hipcc)
 # the GPU agent (rocminfo / rocm_agent_enumerator say gfx1151 on Strix Halo); no agent found stops here, named.
-HIP_ARCH ?= $(or $(shell rocminfo 2>/dev/null | grep -o 'gfx[0-9]*' | head -n 1),$(shell $(ROCM_HOME)/bin/rocminfo 2>/dev/null | grep -o 'gfx[0-9]*' | head -n 1),$(shell $(ROCM_HOME)/bin/rocm_agent_enumerator -t GPU 2>/dev/null | grep -o 'gfx[0-9]*' | head -n 1))
+HIP_ARCH ?= $(or $(shell rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+[a-z]*' | head -n 1),$(shell $(ROCM_HOME)/bin/rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+[a-z]*' | head -n 1),$(shell $(ROCM_HOME)/bin/rocm_agent_enumerator -t GPU 2>/dev/null | grep -oE 'gfx[0-9]+[a-z]*' | head -n 1))
 ifneq ($(NEED_GPU),)
 ifeq ($(HIP_ARCH),)
 $(error GPU_BACKEND=hip but no GPU agent found: rocminfo, $(ROCM_HOME)/bin/rocminfo and $(ROCM_HOME)/bin/rocm_agent_enumerator printed no gfx name; set HIP_ARCH=gfx1151 to build for Strix Halo anyway)
@@ -99,6 +99,9 @@ SPLIT_SRCS = $(wildcard core/*.cu core/*.h core/*.cuh models/*/*.cu models/*/*.h
 # every models/<model_type>/model.cuh into build/models.gen.cuh (core/parts.h): rewritten only when the model directories
 # change, so a model is added by its directory alone
 MODELS_GEN := $(shell sh gen_models.sh && echo build/models.gen.cuh)
+# Backend stamp (same parse-time pattern): build/backend holds the backend name and changes mtime only when
+# GPU_BACKEND changes value, so switching backend rebuilds libstbl.so instead of keeping the other backend's.
+BACKEND_STAMP := $(shell mkdir -p build && printf '%s\n' '$(GPU_BACKEND)' > build/backend.tmp && { cmp -s build/backend.tmp build/backend 2>/dev/null || mv build/backend.tmp build/backend; } && rm -f build/backend.tmp && echo build/backend)
 # STBL_PF_STRIDED's kernels and state (prefill_strided.cu): a compile unit of its own, linked after everything else
 GDEC_LAST += prefill_strided.cu
 
@@ -137,7 +140,7 @@ QW_VISION_LAST :=
 QW_LINK := $(filter-out $(HIP_EXCLUDE),$(QW_LAST))
 QW_ARCHA_OBJS :=
 endif
-libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(HIP_STUBS)
+libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) $(BACKEND_STAMP) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(HIP_STUBS)
 	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
 
 # STBL_ENT's decode inner loop (the reader's hot path): built by the host compiler at -O3 on its own (through nvcc it would get
