@@ -17,14 +17,14 @@ services:
     hostname: stblarge    # the read-speed calibration is kept per host name
     ports:
       - "127.0.0.1:${STBL_PORT:-8008}:8008"
-    # ROCm device access: the kernel driver node and the DRM render nodes. group_add names must
-    # exist in the image; if your host render group has a different container-side ID, use the
-    # docker run form in docs/docker.md with the numeric GID from stat(1) on /dev/dri/renderD*.
+    # ROCm device access: the kernel driver node and the DRM render nodes. The render group ID must
+    # be the HOST's (stat -c %g /dev/dri/renderD*), passed as STBL_RENDER_GID: group names would
+    # resolve to the image's own IDs, which often differ from the host's.
     devices:
       - /dev/kfd
       - /dev/dri
     group_add:
-      - render
+      - "${STBL_RENDER_GID:-render}"
       - video
     ulimits:
       memlock: -1         # io_uring's registered read buffers
