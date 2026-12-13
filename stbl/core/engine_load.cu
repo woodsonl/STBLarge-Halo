@@ -31,13 +31,15 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
     // unset, so an explicit user setting still wins and meets the off-value stubs in core/hip_stubs.cpp).
     // Layer-wise prefill needs tensor kernels HIP does not have here: prompts run as forwards of at most
     // 8 positions through the GEMV kernels (slower prefill, same tokens; docs/strix-halo.md).
-    if (!getenv("STBL_PREFILL_LAYERWISE")) {
+    // An empty value counts as unset everywhere these are read (the layerwise reader and the recipe
+    // setters both treat "" as absent), so the preset must treat it that way too.
+    if (const char *pl = getenv("STBL_PREFILL_LAYERWISE"); !pl || !pl[0]) {
         setenv("STBL_PREFILL_LAYERWISE", "0", 0);
         fprintf(stderr, "stbl: HIP build: layer-wise prefill off by default (STBL_PREFILL_LAYERWISE=0): prompts run as forwards of %d positions\n", kMaxPos);
     }
-    if (!getenv("STBL_PF_XBATCH")) setenv("STBL_PF_XBATCH", "0", 0);
-    if (!getenv("STBL_PF_XSUM")) setenv("STBL_PF_XSUM", "0", 0);
-    if (!getenv("STBL_PF_FP8GEMM")) setenv("STBL_PF_FP8GEMM", "0", 0);
+    if (const char *xb = getenv("STBL_PF_XBATCH"); !xb || !xb[0]) setenv("STBL_PF_XBATCH", "0", 0);
+    if (const char *xs = getenv("STBL_PF_XSUM"); !xs || !xs[0]) setenv("STBL_PF_XSUM", "0", 0);
+    if (const char *fg = getenv("STBL_PF_FP8GEMM"); !fg || !fg[0]) setenv("STBL_PF_FP8GEMM", "0", 0);
 #endif
     const size_t uploaded0 = g_uploaded;  // this load's resident weights (stbl_model::resident)
     std::string e;
@@ -78,9 +80,6 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
                                  "sort's, for up to 32 routed experts; the checkpoint routes " + std::to_string(c.topk));
     m->ctx = ctx;
     // the compute stream at the highest priority: work on the copy streams only takes the SMs it leaves
-    int prio_lo, prio_hi;
-    CK(cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi));
-    CK(cudaStreamCreateWithPriority(&m->st, cudaStreamNonBlocking, prio_hi));
 #ifdef STBL_HIP
     {  // the kernels hardcode 32-lane warps (threadIdx.x / 32, butterfly masks): gfx1151 wave32 matches,
        // wave64 would silently miscompute. Assert instead of trusting the mode.
@@ -92,6 +91,9 @@ void load(stbl_model *m, const char *path, int ctx, int slots) {
                                      std::to_string(ws));
     }
 #endif
+    int prio_lo, prio_hi;
+    CK(cudaDeviceGetStreamPriorityRange(&prio_lo, &prio_hi));
+    CK(cudaStreamCreateWithPriority(&m->st, cudaStreamNonBlocking, prio_hi));
 
     m->L.resize(c.layers);
     gdec_decide(dir);  // STBL_GDEC_P7 (core/gdec_store.cu): on an x64 directory only; the recipe's weights and draft head follow it

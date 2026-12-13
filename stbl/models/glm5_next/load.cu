@@ -92,6 +92,9 @@ GLinear glm_linear(const StDir &f, const std::string &name, int rows, int k, boo
 // only. The slot: gate | its scales | up | its scales | down | its scales, so a matrix's scales sit right after its codes
 // (stbl_gemv_fp8b_cols). The reads go gate, up, down (STBL_EXPERT_EARLY: gate and up first).
 uint64_t glm_expert_srcs(stbl_model *m, Layer &l, const std::string &pre, int experts, int inter, int dim) {
+#ifdef STBL_HIP
+    throw std::runtime_error(pre + ": FP8 experts are not available in the HIP build (see docs/strix-halo.md)");
+#endif
     const StDir &f = m->f;
     ExpertLayout &xs = l.xs;
     const char *nm[3] = {"gate_proj", "up_proj", "down_proj"};
