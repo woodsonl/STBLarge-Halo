@@ -19,6 +19,7 @@
 #ifdef STBL_HIP
 #include <hip/hip_bfloat16.hpp>
 #include <hip/hip_runtime.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef hipStream_t cudaStream_t;
@@ -28,6 +29,32 @@ typedef hipMemcpyKind cudaMemcpyKind;
 typedef hipDeviceProp_t cudaDeviceProp;
 typedef hipGraph_t cudaGraph_t;
 typedef hipGraphExec_t cudaGraphExec_t;
+typedef int CUresult;
+typedef hipStream_t CUstream;
+typedef hipStreamCaptureStatus cudaStreamCaptureStatus;
+typedef hipFuncAttributes cudaFuncAttributes;
+#define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
+#define cudaStreamIsCapturing hipStreamIsCapturing
+#define cudaOccupancyMaxActiveBlocksPerMultiprocessor hipOccupancyMaxActiveBlocksPerMultiprocessor
+#define cudaErrorInvalidValue hipErrorInvalidValue
+#define cudaErrorMemoryAllocation hipErrorOutOfMemory
+#define cudaErrorUnknown hipErrorUnknown
+#define cudaFuncGetAttributes hipFuncGetAttributes
+#define cudaHostGetDevicePointer hipHostGetDevicePointer
+#define cudaMemcpy2DAsync hipMemcpy2DAsync
+#define cudaDevAttrL2CacheSize hipDeviceAttributeL2CacheSize
+// ROCm's hipGraphInstantiate takes a node/log buffer; the flags form is hipGraphInstantiateWithFlags.
+inline hipError_t stbl_hip_graph_instantiate(hipGraphExec_t *exec, hipGraph_t graph, unsigned long long flags) {
+    return hipGraphInstantiateWithFlags(exec, graph, flags);
+}
+#define cudaGraphInstantiate stbl_hip_graph_instantiate
+// hipEventRecordWithFlags returns hipErrorNotSupported on some ROCm versions; the flags are a capture
+// hint only, so fall back to a plain record there (graphs stay off on HIP regardless, issue #4).
+inline hipError_t stbl_hip_event_record_flags(hipEvent_t e, hipStream_t st, int flags) {
+    hipError_t err = hipEventRecordWithFlags(e, st, flags);
+    return err == hipErrorNotSupported ? hipEventRecord(e, st) : err;
+}
+#define cudaEventRecordWithFlags stbl_hip_event_record_flags
 #define cudaSuccess hipSuccess
 #define cudaErrorNotReady hipErrorNotReady
 #define cudaGetDeviceProperties hipGetDeviceProperties
@@ -40,12 +67,10 @@ typedef hipGraphExec_t cudaGraphExec_t;
 #define cudaMemsetAsync hipMemsetAsync
 #define cudaEventElapsedTime hipEventElapsedTime
 #define cudaEventQuery hipEventQuery
-#define cudaEventRecordWithFlags hipEventRecordWithFlags
 #define cudaEventRecordExternal hipEventRecordExternal
 #define cudaStreamQuery hipStreamQuery
 #define cudaStreamWaitEvent hipStreamWaitEvent
 #define cudaGetErrorString hipGetErrorString
-#define cudaGraphInstantiate hipGraphInstantiate
 #define cudaGraphLaunch hipGraphLaunch
 #define cudaGraphDestroy hipGraphDestroy
 #define cudaStreamBeginCapture hipStreamBeginCapture
@@ -79,7 +104,7 @@ typedef hipGraphExec_t cudaGraphExec_t;
 #define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
 #define cudaGetDevice hipGetDevice
 #define cudaSetDevice hipSetDevice
-#define cudaGetErrorName hipGetErrorString
+#define cudaGetErrorName hipGetErrorName
 #define cudaGetLastError hipGetLastError
 #define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 enum { cudaFuncAttributePreferredSharedMemoryCarveout = 1000001, cudaSharedmemCarveoutMaxL1 = 100 };
@@ -101,8 +126,13 @@ struct CUmemAccessDesc {
 enum { CUDA_SUCCESS = 0 };
 // __grid_constant__ is an optional qualifier; dropping it changes no layout or value.
 #define __grid_constant__
-// BF16: HIP's native type and conversions (same bits as CUDA's).
+// BF16: HIP's native type and conversions (same bits as CUDA's). ROCm's header spells the scalar
+// rounding conversion without the _rn suffix; the macro after the include is safe either way.
 typedef __hip_bfloat16 __nv_bfloat16;
+#define __float2bfloat16_rn __float2bfloat16
+#if __has_include(<hip/hip_fp16.hpp>)
+#include <hip/hip_fp16.hpp>
+#endif
 #if __has_include(<hip/hip_fp8.hpp>)
 #include <hip/hip_fp8.hpp>
 typedef __hip_fp8_e4m3 __nv_fp8_e4m3;
@@ -147,7 +177,10 @@ struct __nv_fp8_e4m3 {
     __host__ __device__ static float stbl_e4m3_value(uint8_t c) {
         uint32_t s = (c & 0x80u) ? 0x80000000u : 0u, e = (c >> 3) & 0xf, m = c & 7u;
         if (e == 15 && m == 7) return stbl_u2f(s | 0x7fc00000u);
-        if (!e) return (float)(c & 0x80u ? -(int)m : (int)m) * 0x1p-9f;
+        if (!e) {
+            float r = (float)m * 0x1p-9f;
+            return (c & 0x80u) ? -r : r;  // negating +0.0 gives -0.0, keeping code 0x80's sign
+        }
         return stbl_u2f(s | ((e + 120u) << 23) | (m << 20));
     }
 };

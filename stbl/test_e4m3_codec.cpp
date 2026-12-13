@@ -5,12 +5,12 @@
 //     -I/tmp/fakehip -Istbl stbl/test_e4m3_codec.cpp -o /tmp/test_e4m3 && /tmp/test_e4m3
 // (/tmp/fakehip needs hip/hip_runtime.h and hip/hip_bfloat16.hpp stubs without hip_fp8.hpp;
 // the exact stubs used for the PR evidence are reproduced in the PR description.)
-// CPU oracle test for the software E4M3 codec in stbl/hip_compat.h (STBL_HIP, no hip_fp8.hpp).
 // Oracle: decode every code from the format definition in double; encode by nearest code, ties to even.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <vector>
 #include "hip_compat.h"
 
 static double oracle_value(uint8_t c) {
@@ -48,7 +48,9 @@ int main() {
         cvt.__x = (uint8_t)c;
         float got = (float)cvt;
         double want = oracle_value((uint8_t)c);
-        bool ok = std::isnan(want) ? std::isnan(got) : (double)got == want;
+        uint32_t got_bits;
+        std::memcpy(&got_bits, &got, 4);
+        bool ok = std::isnan(want) ? std::isnan(got) : (double)got == want && (got_bits >> 31) == (uint32_t)(c >> 7);
         check(ok, "decode", c, (int)got, 0);
         if (!ok && fails < 8) std::printf("  code=%02x got=%g want=%g\n", c, got, want);
     }
@@ -72,15 +74,23 @@ int main() {
     // inf handled below: oracle_loop has no nearest code for it, codec saturates like cvt.rn.satfinite
     for (double v : vals) {
         uint8_t got = __nv_fp8_e4m3((float)v).__x;
-        uint8_t want = oracle_code(v);
-        // float rounding of v first: oracle sees the same float the codec sees
-        want = oracle_code((double)(float)v);
+        uint8_t want = oracle_code((double)(float)v);  // oracle sees the same float the codec sees
         check(got == want, "encode", v, got, want);
     }
     // NaN keeps sign bit pattern of cvt: payload ignored, code 0x7f | sign
     check(__nv_fp8_e4m3(NAN).__x == 0x7f, "nan", NAN, __nv_fp8_e4m3(NAN).__x, 0x7f);
+    check(__nv_fp8_e4m3(-NAN).__x == 0xff, "nan", -NAN, __nv_fp8_e4m3(-NAN).__x, 0xff);
+    {  // -0.0 keeps its sign bit through decode and round-trips to code 0x80 (bit-exact, == cannot see it)
+        __nv_fp8_e4m3 mz;
+        mz.__x = 0x80;
+        float gz = (float)mz;
+        uint32_t bits;
+        std::memcpy(&bits, &gz, 4);
+        check(bits == 0x80000000u, "negzero-decode", 0, (int)bits, 0);
+        check(__nv_fp8_e4m3(gz).__x == 0x80, "negzero-encode", 0, __nv_fp8_e4m3(gz).__x, 0x80);
+    }
     check(__nv_fp8_e4m3(INFINITY).__x == 0x7e, "inf", INFINITY, __nv_fp8_e4m3(INFINITY).__x, 0x7e);
     check(__nv_fp8_e4m3(-INFINITY).__x == 0xfe, "inf", -INFINITY, __nv_fp8_e4m3(-INFINITY).__x, 0xfe);
-    std::printf(fails ? "E4M3 codec: %d FAILURES\n" : "E4M3 codec: all pass ((%d encode cases, 256 decode)\n", fails ? fails : (int)vals.size());
+    std::printf(fails ? "E4M3 codec: %d FAILURES\n" : "E4M3 codec: all pass (%d encode cases, 256 decode)\n", fails ? fails : (int)vals.size());
     return fails != 0;
 }
