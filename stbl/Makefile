@@ -1,9 +1,49 @@
+# GPU backend: cuda (DGX Spark, the default) or hip (Strix Halo: gfx1151, ROCm). Auto-detect: nvcc present
+# means cuda, so a machine with both toolkits builds the CUDA library exactly as before; hipcc alone means hip.
+ROCM_HOME ?= /opt/rocm
+GPU_BACKEND ?= $(if $(shell command -v nvcc),cuda,$(if $(shell command -v hipcc),hip,cuda))
+ifeq ($(GPU_BACKEND),hip)
+HIPCC_FOUND := $(shell command -v hipcc; [ -x $(ROCM_HOME)/bin/hipcc ] && echo $(ROCM_HOME)/bin/hipcc)
+# clean needs no toolchain, so the parse-time errors below skip it: `make clean` works on any machine.
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+ifeq ($(HIPCC_FOUND),)
+$(error GPU_BACKEND=hip but no hipcc found: install ROCm, or set ROCM_HOME=DIR to the ROCm directory that holds bin/hipcc)
+endif
+endif
+NVCC ?= $(if $(shell command -v hipcc),hipcc,$(ROCM_HOME)/bin/hipcc)
+# the GPU agent (rocminfo / rocm_agent_enumerator say gfx1151 on Strix Halo); no agent found stops here, named.
+HIP_ARCH ?= $(or $(shell rocminfo 2>/dev/null | grep -o 'gfx[0-9]*' | head -n 1),$(shell $(ROCM_HOME)/bin/rocm_agent_enumerator -t GPU 2>/dev/null | grep -o 'gfx[0-9]*' | head -n 1))
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+ifeq ($(HIP_ARCH),)
+$(error GPU_BACKEND=hip but no GPU agent found: rocminfo and $(ROCM_HOME)/bin/rocm_agent_enumerator printed no gfx name; set HIP_ARCH=gfx1151 to build for Strix Halo anyway)
+endif
+endif
+FLAGS = -O2 -std=c++17 --offload-arch=$(HIP_ARCH) -Xcompiler -fPIC -I. -DSTBL_HIP=1
+GPU_LIBS = -lamdhip64
+# PTX tensor units with no gfx1151 equivalent (issue: kernel gating). Excluded from the HIP link; their entry
+# points come from core/hip_stubs.cpp, which fails them clearly. The CUDA lists below keep every unit.
+HIP_EXCLUDE = kc10_gpu.o kc10_xbatch.cu p7c.cu pf_fp8gemm.cu hy4_xbatch.cu ops/gemv_fp8_b128.cu ops/prefill_bench.cu \
+	ops/prefill_tree.cu ops/prefill_xsum.cu models/deepseek_v41/vision_attn.cu models/deepseek_v41/vision_cuda.cu \
+	models/qwen4_exp/kernels_nvfp4.cu models/qwen4_exp/kernels_mxfp8.cu models/qwen4_exp/kernels_mxpipe.cu \
+	models/qwen4_exp/kernels_xpipe.cu models/qwen4_exp/kernels_shpipe.cu models/qwen4_exp/kernels_w4pipe.cu \
+	models/qwen4_exp/kernels_w4a16.cu models/qwen4_exp/kernels_vision.cu models/qwen4_exp/kernels_vattn.cu \
+	models/qwen4_exp/kernels_qsa.cu
+HIP_STUBS = core/hip_stubs.cpp
+else ifeq ($(GPU_BACKEND),cuda)
 CUDA_HOME ?= /usr/local/cuda
 NVCC ?= $(if $(shell command -v nvcc),nvcc,$(CUDA_HOME)/bin/nvcc)
 # the GPU's architecture (nvidia-smi's compute capability, 12.1 -> sm_121; sm_121 when it cannot say). The kernels need
 # sm_90 or later (programmatic dependent launch).
 ARCH ?= $(or $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -d ' .' | sed -n 's/^\([0-9][0-9]*\)$$/sm_\1/p'),sm_121)
 FLAGS = -O2 -std=c++17 -arch=$(ARCH) -Xcompiler -fPIC -I.
+GPU_LIBS = -lcuda
+HIP_EXCLUDE =
+HIP_STUBS =
+else
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+$(error GPU_BACKEND must be cuda or hip, got '$(GPU_BACKEND)')
+endif
+endif
 
 # the kernels: a compile unit per file (S10 of the generic-engine migration), their shared device code in ops/*.cuh. The derived
 # stores' kernels (KERNEL_LAST) link after everything else, so that the code before keeps its place in the library.
@@ -62,8 +102,23 @@ CONC_LAST = core/conc_rows.cu
 UPLOAD_LAST = core/upload_stage.cpp
 # DeepSeek-V4.1 pure-CUDA vision encoder (ViT + Aligner; cuBLAS opened lazily via dlopen, nothing linked) and its attention: linked last
 VISION_LAST = models/deepseek_v41/vision_cuda.cu models/deepseek_v41/vision_attn.cu
+ifeq ($(GPU_BACKEND),hip)
+# the HIP link drops the excluded PTX units (HIP_EXCLUDE above) and takes the stubs in their place; the
+# arch-specific Qwen objects (sm_121a) have no HIP form at all, so QW_LINK carries sources only, filtered.
+KERNEL_SRCS := $(filter-out $(HIP_EXCLUDE),$(KERNEL_SRCS))
+KERNEL_LAST := $(filter-out $(HIP_EXCLUDE),$(KERNEL_LAST))
+XSUM_LAST :=
+GDEC_LAST := $(filter-out $(HIP_EXCLUDE),$(GDEC_LAST))
+XBATCH_LAST :=
+HY4XB_LAST :=
+PFFP8_LAST :=
+VISION_LAST :=
+QW_VISION_LAST :=
+QW_LINK := $(filter-out $(HIP_EXCLUDE),$(QW_LAST))
+QW_ARCHA_OBJS :=
+endif
 libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST)
-	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST) -o $@ -lcuda -Xlinker --no-undefined
+	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
 
 # STBL_ENT's decode inner loop (the reader's hot path): built by the host compiler at -O3 on its own (through nvcc it would get
 # -O2 and the decode would not inline: 1.13 against 4.02 GB/s a thread, a decode benchmark, 11-24); no -march / -mcpu (no difference)
@@ -91,7 +146,7 @@ f12resconv: f12resconv.cpp safetensors.cpp safetensors.h convert_common.h core/w
 	$(CXX) -O2 -std=c++17 -pthread $(if $(filter aarch64 arm64,$(shell uname -m)),-march=armv8-a+crc) -I. f12resconv.cpp safetensors.cpp -o $@
 
 clean:
-	rm -f libstbl.so ent_decode.o kc10_gpu.o kc10_engine.o
+	rm -f libstbl.so ent_decode.o kc10_gpu.o kc10_engine.o $(QW_ARCHA_OBJS)
 
 $(QW_ARCHA_OBJS): %.o: %.cu $(KERNEL_HDRS) kernels.h $(wildcard models/qwen4_exp/*.h models/qwen4_exp/*.cuh)
 	$(NVCC) $(patsubst -arch=%,-arch=$(QW_ARCH),$(FLAGS)) -c $< -o $@
