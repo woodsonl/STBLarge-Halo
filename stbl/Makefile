@@ -171,12 +171,12 @@ f12resconv: f12resconv.cpp safetensors.cpp safetensors.h convert_common.h core/w
 clean:
 	rm -f libstbl.so ent_decode.o kc10_gpu.o kc10_engine.o $(QW_ARCHA_SRCS:.cu=.o)
 
-$(QW_ARCHA_OBJS): %.o: %.cu $(KERNEL_HDRS) kernels.h $(wildcard models/qwen4_exp/*.h models/qwen4_exp/*.cuh)
+$(QW_ARCHA_OBJS): %.o: %.cu $(KERNEL_HDRS) kernels.h $(BACKEND_STAMP) $(wildcard models/qwen4_exp/*.h models/qwen4_exp/*.cuh)
 	$(NVCC) $(patsubst -arch=%,-arch=$(QW_ARCH),$(FLAGS)) -c $< -o $@
 
 # Keep kc10 launch stubs and their guards out of the baseline device objects.
-kc10_gpu.o: kc10_gpu.cu core/kc10_layout.h core/kc11_meta.h core/kc10_api.h kernels.h ops/common.cuh
+kc10_gpu.o: kc10_gpu.cu core/kc10_layout.h core/kc11_meta.h core/kc10_api.h kernels.h ops/common.cuh $(BACKEND_STAMP)
 	$(NVCC) $(FLAGS) -c $< -o $@
 
-kc10_engine.o: kc10_engine.cu core/kc10_engine.h core/kc10_reader_view.h core/kc11_reader.cuh core/gdec_reader.cuh core/gdec_api.h core/kc10_layout.h core/kc10_api.h core/ent_format.h kernels.h models/glm5_next/kernels.h models/glm5_next/batch_p7.cuh
+kc10_engine.o: kc10_engine.cu core/kc10_engine.h core/kc10_reader_view.h core/kc11_reader.cuh core/gdec_reader.cuh core/gdec_api.h core/kc10_layout.h core/kc10_api.h core/ent_format.h kernels.h models/glm5_next/kernels.h models/glm5_next/batch_p7.cuh $(BACKEND_STAMP)
 	$(NVCC) $(FLAGS) -c $< -o $@
