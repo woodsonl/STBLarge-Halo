@@ -32,7 +32,9 @@ HIP_EXCLUDE = kc10_gpu.o kc10_xbatch.cu p7c.cu pf_fp8gemm.cu hy4_xbatch.cu ops/g
 	models/qwen4_exp/kernels_nvfp4.cu models/qwen4_exp/kernels_mxfp8.cu models/qwen4_exp/kernels_mxpipe.cu \
 	models/qwen4_exp/kernels_xpipe.cu models/qwen4_exp/kernels_shpipe.cu models/qwen4_exp/kernels_w4pipe.cu \
 	models/qwen4_exp/kernels_w4a16.cu models/qwen4_exp/kernels_vision.cu models/qwen4_exp/kernels_vattn.cu \
-	models/qwen4_exp/kernels_qsa.cu models/qwen4_exp/vision_tower.cpp models/qwen4_exp/vision_mm.cpp
+	prefill_strided.cu models/qwen4_exp/kernels_qsa.cu models/qwen4_exp/kernels_qsa_par.cu models/qwen4_exp/kernels_bfpipe.cu \
+	models/qwen4_exp/kernels_q4pipe.cu models/qwen4_exp/kernels_xbq.cu models/qwen4_exp/vision_tower.cpp \
+	models/qwen4_exp/vision_mm.cpp
 HIP_STUBS = core/hip_stubs.cpp
 else ifeq ($(GPU_BACKEND),cuda)
 NVCC ?= $(if $(shell command -v nvcc),nvcc,$(CUDA_HOME)/bin/nvcc)
