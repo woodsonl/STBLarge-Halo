@@ -26,6 +26,11 @@ jobs:
           g++ -std=c++17 -O2 -DSTBL_HIP=1 -D__host__= -D__device__= -D__forceinline__=inline \
             -Istbl/testhip -Istbl stbl/test_e4m3_codec.cpp -o /tmp/test_e4m3
           /tmp/test_e4m3
+      - name: Directed-rounding oracle (HIP shim)
+        run: |
+          g++ -std=c++17 -O2 -DSTBL_HIP=1 -D__host__= -D__device__= -D__forceinline__=inline \
+            -Istbl/testhip -Istbl stbl/test_directed_rounding.cpp -o /tmp/test_dir_rnd
+          /tmp/test_dir_rnd
       - name: Qwen CPU oracles (issue #8 math)
         run: python3 stbl/test_qwen_cpu_oracle.py
       - name: doctor suite
