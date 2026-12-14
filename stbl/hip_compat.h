@@ -8,9 +8,9 @@
 //     order alone serializes kernels, exactly as a plain CUDA launch does)
 //   cudaFuncSetAttribute               -> shim: the dynamic-shared-memory limit goes to HIP,
 //     the L1 carveout preference (no HIP equivalent) is accepted and ignored
-//   __nv_bfloat16 / __nv_fp8_e4m3      -> HIP native types when the headers provide them;
-//     the FP8 type otherwise falls back to the software codec here (exact E4M3, RNE,
-//     saturating at +-448 as cvt.rn.satfinite does; slower, same codes)
+//   __nv_bfloat16                      -> HIP native type
+//   __nv_fp8_e4m3                      -> software codec here, always on HIP (exact E4M3, RNE,
+//     saturating at +-448 as cvt.rn.satfinite does; slower, same codes; see FP8 note below)
 //   driver-API band mapping (cuMem*)   -> the call sites are compiled out on HIP (memguard,
 //     pf_devtmp, direct slots stay off); the opaque types here only let the headers parse
 // PTX tensor-core units (mma.sync block-scaled/BF16/FP8, cp.async) are not mapped at all:
@@ -31,6 +31,54 @@
 #endif
 #include <stddef.h>
 #include <stdint.h>
+
+// Warp shuffles/ballot: ROCm's templates take a 64-bit mask and static_assert on narrower
+// integer mask types (amd_warp_sync_functions.h, verified on ROCm 10); the portable kernels
+// pass CUDA's 32-bit mask literals (0xffffffffu, ~0u). These forwarders widen the mask and
+// are defined BEFORE the renaming macros below, so their bodies bind to the HIP templates;
+// they keep the CUDA-visible signatures (32-bit mask, 32-bit ballot result) the kernels were
+// written against. Wave32 targets (gfx1151) are the intent; a wave64 compile truncates the
+// same way and is a compile check only.
+template <typename T>
+__device__ inline T stbl_hip_shfl_sync(unsigned int mask, T var, int srcLane) {
+    return __shfl_sync((unsigned long long)mask, var, srcLane);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_sync(unsigned int mask, T var, int srcLane, int width) {
+    return __shfl_sync((unsigned long long)mask, var, srcLane, width);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_up_sync(unsigned int mask, T var, unsigned int delta) {
+    return __shfl_up_sync((unsigned long long)mask, var, delta);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_up_sync(unsigned int mask, T var, unsigned int delta, int width) {
+    return __shfl_up_sync((unsigned long long)mask, var, delta, width);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_down_sync(unsigned int mask, T var, unsigned int delta) {
+    return __shfl_down_sync((unsigned long long)mask, var, delta);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_down_sync(unsigned int mask, T var, unsigned int delta, int width) {
+    return __shfl_down_sync((unsigned long long)mask, var, delta, width);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_xor_sync(unsigned int mask, T var, int laneMask) {
+    return __shfl_xor_sync((unsigned long long)mask, var, laneMask);
+}
+template <typename T>
+__device__ inline T stbl_hip_shfl_xor_sync(unsigned int mask, T var, int laneMask, int width) {
+    return __shfl_xor_sync((unsigned long long)mask, var, laneMask, width);
+}
+__device__ inline unsigned int stbl_hip_ballot_sync(unsigned int mask, int predicate) {
+    return (unsigned int)__ballot_sync((unsigned long long)mask, predicate);
+}
+#define __shfl_sync stbl_hip_shfl_sync
+#define __shfl_up_sync stbl_hip_shfl_up_sync
+#define __shfl_down_sync stbl_hip_shfl_down_sync
+#define __shfl_xor_sync stbl_hip_shfl_xor_sync
+#define __ballot_sync stbl_hip_ballot_sync
 
 typedef hipStream_t cudaStream_t;
 typedef hipEvent_t cudaEvent_t;
@@ -152,21 +200,12 @@ typedef __hip_bfloat16 __nv_bfloat16;
 #else
 #error "STBL HIP build needs <hip/hip_fp16.h> (ROCm 7+) or <hip/hip_fp16.hpp> (ROCm 6.x) for __half"
 #endif
-// Native FP8 only from <hip/hip_fp8.h>: verified at ROCm 7.2.1 to offer the plain (non-fnuz)
-// __hip_fp8_e4m3 with an __x member, a float constructor, operator float, and
-// __hip_fp8x2_storage_t — everything ops/common.cuh uses. The _fnuz variant is a different
-// format (bias and saturation differ) and is never mapped. A lone 6.x <hip/hip_fp8.hpp> is NOT
-// trusted for the typedefs (its type menu was not verified); the exact software codec below
-// runs instead.
-#if __has_include(<hip/hip_fp8.h>)
-#include <hip/hip_fp8.h>
-#define STBL_HIP_FP8_NATIVE 1
-#endif
-#ifdef STBL_HIP_FP8_NATIVE
-typedef __hip_fp8_e4m3 __nv_fp8_e4m3;
-typedef __hip_fp8x2_storage_t __nv_fp8x2_storage_t;
-#undef STBL_HIP_FP8_NATIVE
-#else
+// FP8 is always the software codec below on HIP. The native __hip_fp8_e4m3 was checked by
+// header read at ROCm 7.2.1, but the first real compile (ROCm 10, MI300X) showed its
+// constructors/conversions are host/device-split in ways the portable kernels cannot use
+// (no usable default constructor in device code, host-only operator float). The software
+// codec is exact (oracle-proven, stbl/test_e4m3_codec.cpp), and the hot FP8 MMA units are
+// excluded on HIP regardless; the remaining conversion sites are not hot paths.
 // Software E4M3 (bias 7, S.1111.111 = NaN): every finite E4M3 value is exact in binary32, and
 // the float->code direction rounds to nearest even, saturating at +-448 (the codes' in-range
 // inputs are already within +-448 where the engine converts).
@@ -214,5 +253,4 @@ struct __nv_fp8_e4m3 {
     }
 };
 typedef uint16_t __nv_fp8x2_storage_t;
-#endif
 #endif  // STBL_HIP
