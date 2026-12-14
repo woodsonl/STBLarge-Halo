@@ -18,3 +18,6 @@ template <typename T> inline T __shfl_down_sync(unsigned long long, T v, unsigne
 template <typename T> inline T __shfl_xor_sync(unsigned long long, T v, int, int = 32) { return v; }
 inline unsigned long long __ballot_sync(unsigned long long, int) { return 0; }
 template <typename T> inline unsigned long long __match_any_sync(unsigned long long, T) { return 0; }
+inline unsigned int __float_as_uint(float f) { union { float f; unsigned int u; } v; v.f = f; return v.u; }
+inline float __uint_as_float(unsigned int u) { union { float f; unsigned int u; } v; v.u = u; return v.f; }
+inline float __fmaf_rn(float a, float b, float c) { return a * b + c; }
