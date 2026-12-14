@@ -3,7 +3,7 @@
 #pragma once
 #include <cstdint>
 typedef void* hipStream_t; typedef void* hipEvent_t; typedef int hipError_t;
-typedef int hipMemcpyKind; typedef int hipFunctionAttribute;
+typedef int hipMemcpyKind; typedef int hipFuncAttribute;
 struct hipDeviceProp_t { int dummy; }; struct hipFuncAttributes { int dummy; };
 typedef void* hipGraph_t; typedef void* hipGraphExec_t;
 enum hipStreamCaptureStatus { hipStreamCaptureStatusNone=0, hipStreamIsCapturing=1, hipStreamCaptureStatusActive=2 };
@@ -11,4 +11,4 @@ enum { hipSuccess=0, hipErrorNotSupported=1, hipErrorInvalidValue=2, hipErrorOut
 inline hipError_t hipGraphInstantiateWithFlags(hipGraphExec_t*, hipGraph_t, unsigned long long) { return 0; }
 inline hipError_t hipEventRecordWithFlags(hipEvent_t, hipStream_t, int) { return 0; }
 inline hipError_t hipEventRecord(hipEvent_t, hipStream_t) { return 0; }
-inline hipError_t hipFuncSetAttribute(const void*, hipFunctionAttribute, int) { return 0; }
+inline hipError_t hipFuncSetAttribute(const void*, hipFuncAttribute, int) { return 0; }

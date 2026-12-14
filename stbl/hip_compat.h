@@ -122,7 +122,7 @@ enum { cudaFuncAttributePreferredSharedMemoryCarveout = 1000001, cudaSharedmemCa
 template <typename F>
 inline hipError_t stbl_hip_func_attr(F *f, int attr, int v) {
     if (attr == cudaFuncAttributePreferredSharedMemoryCarveout) return hipSuccess;  // no HIP equivalent
-    return hipFuncSetAttribute((const void *)f, (hipFunctionAttribute)attr, v);
+    return hipFuncSetAttribute((const void *)f, (hipFuncAttribute)attr, v);  // HIP's enum type name (verified on ROCm 10.0/10.2 headers; the CUDA spelling does not exist in HIP)
 }
 #define cudaFuncSetAttribute stbl_hip_func_attr
 // Driver-API types the band-mapping headers name (bodies compiled out on HIP, see above).
@@ -134,7 +134,11 @@ struct CUmemAllocationProp {
 struct CUmemAccessDesc {
     uint64_t a[4];
 };
+// ROCm headers define CUDA_SUCCESS as a macro for hipSuccess (amd_hip_runtime.h, verified on
+// ROCm 10); defining our own enumerator then collides. Only supply it when the header did not.
+#ifndef CUDA_SUCCESS
 enum { CUDA_SUCCESS = 0 };
+#endif
 // __grid_constant__ is an optional qualifier; dropping it changes no layout or value.
 #define __grid_constant__
 // BF16: HIP's native type and conversions (same bits as CUDA's). ROCm's header spells the scalar
