@@ -36,6 +36,9 @@ HIP_EXCLUDE = kc10_gpu.o kc10_xbatch.cu p7c.cu pf_fp8gemm.cu hy4_xbatch.cu ops/g
 	models/qwen4_exp/kernels_q4pipe.cu models/qwen4_exp/kernels_xbq.cu models/qwen4_exp/vision_tower.cpp \
 	models/qwen4_exp/vision_mm.cpp
 HIP_STUBS = core/hip_stubs.cpp
+# hipcc puts -x hip before every source on the link line, and clang then reads a following bare host
+# object as HIP source; reset the language before the host objects (ent_decode.o, gdec_cpu.o, kc10_engine.o)
+HOST_OBJ_X = -x none
 else ifeq ($(GPU_BACKEND),cuda)
 NVCC ?= $(if $(shell command -v nvcc),nvcc,$(CUDA_HOME)/bin/nvcc)
 # the GPU's architecture (nvidia-smi's compute capability, 12.1 -> sm_121; sm_121 when it cannot say). The kernels need
@@ -45,6 +48,7 @@ FLAGS = -O2 -std=c++17 -arch=$(ARCH) -Xcompiler -fPIC -I.
 GPU_LIBS = -lcuda
 HIP_EXCLUDE =
 HIP_STUBS =
+HOST_OBJ_X =
 else
 ifneq ($(NEED_GPU),)
 $(error GPU_BACKEND must be cuda or hip, got '$(GPU_BACKEND)')
@@ -106,6 +110,8 @@ MODELS_GEN := $(shell sh gen_models.sh && echo build/models.gen.cuh)
 BACKEND_STAMP := $(shell mkdir -p build && printf '%s\n' '$(GPU_BACKEND)' > build/backend.tmp && { cmp -s build/backend.tmp build/backend 2>/dev/null || mv build/backend.tmp build/backend; } && rm -f build/backend.tmp && echo build/backend)
 # STBL_PF_STRIDED's kernels and state (prefill_strided.cu): a compile unit of its own, linked after everything else
 GDEC_LAST += prefill_strided.cu
+# the link-line form of GDEC_LAST (same words for CUDA; under HIP the host objects move behind HOST_OBJ_X)
+GDEC_LINK := $(GDEC_LAST)
 
 # a bare `make` builds the engine library, whatever rule comes first
 .DEFAULT_GOAL := libstbl.so
@@ -134,6 +140,7 @@ KERNEL_SRCS := $(filter-out $(HIP_EXCLUDE),$(KERNEL_SRCS))
 KERNEL_LAST := $(filter-out $(HIP_EXCLUDE),$(KERNEL_LAST))
 XSUM_LAST :=
 GDEC_LAST := $(filter-out $(HIP_EXCLUDE),$(GDEC_LAST))
+GDEC_LINK := $(filter %.cu %.cpp,$(GDEC_LAST)) $(HOST_OBJ_X) $(filter %.o,$(GDEC_LAST))
 XBATCH_LAST :=
 HY4XB_LAST :=
 PFFP8_LAST :=
@@ -143,7 +150,7 @@ QW_LINK := $(filter-out $(HIP_EXCLUDE),$(QW_LAST))
 QW_ARCHA_OBJS :=
 endif
 libstbl.so: $(KERNEL_SRCS) $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) $(KERNEL_HDRS) model.cu safetensors.cpp ent_decode.o kernels.h prefill.cuh session.cuh safetensors.h stbl.h $(SPLIT_SRCS) $(MODELS_GEN) build/backend core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LAST) $(QW_ARCHA_OBJS) $(UPLOAD_LAST) $(VISION_LAST) $(HIP_STUBS)
-	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LAST) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
+	$(NVCC) $(FLAGS) -shared $(KERNEL_SRCS) model.cu safetensors.cpp $(HOST_OBJ_X) ent_decode.o $(KERNEL_LAST) $(RECIPE_HOST) $(GDEC_LINK) core/head_rows.cpp $(XBATCH_LAST) $(HY4XB_LAST) $(XSUM_LAST) $(PFFP8_LAST) $(QW_LINK) $(LEAF_LAST) $(SAMPLE_LAST) $(CONC_LAST) $(UPLOAD_LAST) $(VISION_LAST) $(QW_VISION_LAST)$(HIP_STUBS:%= %) -o $@ $(GPU_LIBS) -Xlinker --no-undefined
 
 # STBL_ENT's decode inner loop (the reader's hot path): built by the host compiler at -O3 on its own (through nvcc it would get
 # -O2 and the decode would not inline: 1.13 against 4.02 GB/s a thread, a decode benchmark, 11-24); no -march / -mcpu (no difference)
