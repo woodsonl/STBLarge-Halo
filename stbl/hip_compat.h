@@ -80,6 +80,23 @@ __device__ inline unsigned int stbl_hip_ballot_sync(unsigned int mask, int predi
 #define __shfl_xor_sync stbl_hip_shfl_xor_sync
 #define __ballot_sync stbl_hip_ballot_sync
 
+// Cache-hint loads: ROCm provides __ldcs/__ldcg only for __half/__half2 pointers (verified on
+// ROCm 10), while the portable kernels use them on uint32/uint4/float pointers. These are
+// plain loads, which is exactly what ROCm's own __half overloads do; the streaming/caching
+// hint has no numeric effect and RDNA has no direct equivalent. __match_any_sync gets the
+// same 64-bit-mask widening as the shuffles above.
+template <typename T>
+__device__ inline T stbl_hip_ldcs(const T* p) { return *p; }
+template <typename T>
+__device__ inline T stbl_hip_ldcg(const T* p) { return *p; }
+template <typename T>
+__device__ inline unsigned int stbl_hip_match_any_sync(unsigned int mask, T value) {
+    return (unsigned int)__match_any_sync((unsigned long long)mask, value);
+}
+#define __ldcs stbl_hip_ldcs
+#define __ldcg stbl_hip_ldcg
+#define __match_any_sync stbl_hip_match_any_sync
+
 typedef hipStream_t cudaStream_t;
 typedef hipEvent_t cudaEvent_t;
 typedef hipError_t cudaError_t;

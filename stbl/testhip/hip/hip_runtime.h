@@ -17,3 +17,4 @@ template <typename T> inline T __shfl_up_sync(unsigned long long, T v, unsigned 
 template <typename T> inline T __shfl_down_sync(unsigned long long, T v, unsigned int, int = 32) { return v; }
 template <typename T> inline T __shfl_xor_sync(unsigned long long, T v, int, int = 32) { return v; }
 inline unsigned long long __ballot_sync(unsigned long long, int) { return 0; }
+template <typename T> inline unsigned long long __match_any_sync(unsigned long long, T) { return 0; }
