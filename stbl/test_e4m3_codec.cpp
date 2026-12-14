@@ -1,10 +1,9 @@
 // CPU oracle test for the software E4M3 codec in hip_compat.h (the STBL_HIP fallback when
-// <hip/hip_fp8.hpp> is absent). Needs only a host C++ compiler and the fake HIP headers below;
-// run from the repository root:
+// <hip/hip_fp8.h> is absent). Needs only a host C++ compiler and the fake HIP headers in
+// stbl/testhip (committed; used by CI as well); run from the repository root:
 //   g++ -std=c++17 -O2 -DSTBL_HIP=1 -D__host__= -D__device__= -D__forceinline__=inline \
-//     -I/tmp/fakehip -Istbl stbl/test_e4m3_codec.cpp -o /tmp/test_e4m3 && /tmp/test_e4m3
-// (/tmp/fakehip needs hip/hip_runtime.h, hip/hip_bfloat16.hpp, and hip/hip_fp16.hpp stubs, and no hip_fp8.h;
-// the exact stubs used for the PR evidence are reproduced in the PR description.)
+//     -Istbl/testhip -Istbl stbl/test_e4m3_codec.cpp -o /tmp/test_e4m3 && /tmp/test_e4m3
+// (stbl/testhip needs hip/hip_runtime.h, hip/hip_bfloat16.hpp, and hip/hip_fp16.hpp stubs, and no hip_fp8.h.)
 // Oracle: decode every code from the format definition in double; encode by nearest code, ties to even.
 #include <cmath>
 #include <cstdio>
