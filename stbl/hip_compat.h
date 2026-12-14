@@ -97,7 +97,7 @@ __device__ inline unsigned int stbl_hip_match_any_sync(unsigned int mask, T valu
 #define __ldcg stbl_hip_ldcg
 #define __match_any_sync stbl_hip_match_any_sync
 
-// Directed-rounding float add/FMA (__fadd_rd/ru, __fmaf_rd/ru): ROCm has no directed FP32
+// Directed-rounding float add/sub/FMA (__fadd_rd/ru, __fsub_rd/ru, __fmaf_rd/ru): ROCm has no directed FP32
 // rounding (RDNA rounds to nearest only), but the certified output-head screening
 // (ops/head_screen.cu, ops/head_bf16.cu) needs lower bounds rounded toward -inf and upper
 // bounds toward +inf, exactly: round-to-nearest there could exclude the true argmax row
@@ -210,10 +210,14 @@ __device__ inline float fmaf_dir(float a, float b, float c, bool up) {
 }  // namespace stbl_hip_detail_rnd
 __device__ inline float stbl_hip_fadd_rd(float a, float b) { return stbl_hip_detail_rnd::fmaf_dir(a, 1.0f, b, false); }
 __device__ inline float stbl_hip_fadd_ru(float a, float b) { return stbl_hip_detail_rnd::fmaf_dir(a, 1.0f, b, true); }
+__device__ inline float stbl_hip_fsub_rd(float a, float b) { return stbl_hip_detail_rnd::fmaf_dir(a, 1.0f, -b, false); }
+__device__ inline float stbl_hip_fsub_ru(float a, float b) { return stbl_hip_detail_rnd::fmaf_dir(a, 1.0f, -b, true); }
 __device__ inline float stbl_hip_fmaf_rd(float a, float b, float c) { return stbl_hip_detail_rnd::fmaf_dir(a, b, c, false); }
 __device__ inline float stbl_hip_fmaf_ru(float a, float b, float c) { return stbl_hip_detail_rnd::fmaf_dir(a, b, c, true); }
 #define __fadd_rd stbl_hip_fadd_rd
 #define __fadd_ru stbl_hip_fadd_ru
+#define __fsub_rd stbl_hip_fsub_rd
+#define __fsub_ru stbl_hip_fsub_ru
 #define __fmaf_rd stbl_hip_fmaf_rd
 #define __fmaf_ru stbl_hip_fmaf_ru
 

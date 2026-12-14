@@ -152,20 +152,23 @@ float rand_kernelish() {  // screening-shaped magnitudes: raw exponent 100..127,
 }
 
 int failures = 0, cases = 0;
-void check(float a, float b, float c, bool fma) {
+void check(float a, float b, float c, int kind) {  // kind: 0 add(a,c), 1 sub(a,c), 2 fma(a,b,c)
     for (int m = 0; m < 2; m++) {
         const bool up = m == 1;
         uint32_t got, want;
-        if (fma) {
+        if (kind == 2) {
             got = fbits(up ? __fmaf_ru(a, b, c) : __fmaf_rd(a, b, c));
             want = ref_fmaf_dir(a, b, c, up);
-        } else {
+        } else if (kind == 0) {
             got = fbits(up ? __fadd_ru(a, c) : __fadd_rd(a, c));
             want = ref_fmaf_dir(a, 1.0f, c, up);
+        } else {
+            got = fbits(up ? __fsub_ru(a, c) : __fsub_rd(a, c));
+            want = ref_fmaf_dir(a, 1.0f, -c, up);
         }
         cases++;
         if (got != want && failures < 10)
-            printf("FAIL %s a=%08x b=%08x c=%08x up=%d got=%08x want=%08x\n", fma ? "fma" : "add",
+            printf("FAIL %s a=%08x b=%08x c=%08x up=%d got=%08x want=%08x\n", kind == 2 ? "fma" : (kind == 0 ? "add" : "sub"),
                    fbits(a), fbits(b), fbits(c), (int)up, got, want);
         if (got != want) failures++;
     }
@@ -176,8 +179,8 @@ void check(float a, float b, float c, bool fma) {
 int main() {
     // Zero-sign combinations and specials (finite).
     const float zs[] = {0.0f, -0.0f, 1.0f, -1.0f, from_bits(1u), from_bits(0x80000001u), from_bits(0x7f7fffffu), from_bits(0xff7fffffu)};
-    for (float a : zs) for (float b : zs) for (float c : zs) check(a, b, c, true);
-    for (float a : zs) for (float c : zs) check(a, 1.0f, c, false);
+    for (float a : zs) for (float b : zs) for (float c : zs) check(a, b, c, 2);
+    for (float a : zs) for (float c : zs) { check(a, 1.0f, c, 0); check(a, 1.0f, c, 1); }
 
     // Structured mantissas x exponents x signs.
     const uint32_t mant[] = {0u, 1u, 2u, 0x400000u, 0x555555u, 0x7fffffu, 0x123456u, 0x7f0000u};
@@ -186,12 +189,12 @@ int main() {
         uint32_t ua = ((uint32_t)rnd() & 0x80000000u) | (exps[rnd() % 10] << 23) | mant[rnd() % 8];
         uint32_t ub = ((uint32_t)rnd() & 0x80000000u) | (exps[rnd() % 10] << 23) | mant[rnd() % 8];
         uint32_t uc = ((uint32_t)rnd() & 0x80000000u) | (exps[rnd() % 10] << 23) | mant[rnd() % 8];
-        check(from_bits(ua), from_bits(ub), from_bits(uc), (rnd() & 1) != 0);
+        check(from_bits(ua), from_bits(ub), from_bits(uc), (int)(rnd() % 3));
     }
     // Fully random and biased finite triples.
-    for (int i = 0; i < 200000; i++) check(rand_finite(), rand_finite(), rand_finite(), true);
-    for (int i = 0; i < 200000; i++) check(rand_biased(), rand_biased(), rand_biased(), true);
-    for (int i = 0; i < 100000; i++) check(rand_finite(), rand_finite(), rand_finite(), false);
+    for (int i = 0; i < 200000; i++) check(rand_finite(), rand_finite(), rand_finite(), 2);
+    for (int i = 0; i < 200000; i++) check(rand_biased(), rand_biased(), rand_biased(), 2);
+    for (int i = 0; i < 100000; i++) check(rand_finite(), rand_finite(), rand_finite(), (int)(rnd() & 1));
     // Near-cancellation: c tweaked by a few ulps around -(a*b) (host RN product).
     static const int tweaks[] = {-1000, -16, -3, -2, -1, 0, 1, 2, 3, 16, 1000};
     for (int i = 0; i < 200000; i++) {
@@ -204,15 +207,15 @@ int main() {
         uc = (uc & 0x80000000u) | (uint32_t)v;
         float c = from_bits(uc);
         if (!finite_bits(fbits(c))) continue;
-        check(a, b, c, true);
+        check(a, b, c, 2);
     }
     // Kernel-shaped: +-cb*X + z with cb ~ [0,2), X >= 0, z moderate (either sign).
     for (int i = 0; i < 100000; i++) {
         float cb = rand_kernelish();
         float xf = from_bits((((uint32_t)rnd() % 28 + 100u) << 23) | ((uint32_t)rnd() & 0x7fffffu));
         float z = rand_kernelish();
-        check(-fabsf(cb), xf, z, true);
-        check(fabsf(cb), xf, z, true);
+        check(-fabsf(cb), xf, z, 2);
+        check(fabsf(cb), xf, z, 2);
     }
 
     // Inf/nan operands: mode-independent IEEE outcome (inf sign / isnan).
