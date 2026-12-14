@@ -59,7 +59,7 @@ def e4m3_encode(x):
     sign = 0x80 if math.copysign(1.0, x) < 0 else 0
     if math.isinf(x):
         return sign | 0x7E
-    a = abs(x)
+    a = min(abs(x), 448.0)  # clamp first: at 2^70 every distance below ties in double
     best, bestd = 0, math.inf
     for c in range(0x7F):
         d = abs(a - e4m3_value(c))
@@ -84,7 +84,7 @@ def e2m1_encode(x):
     sign = 8 if math.copysign(1.0, x) < 0 else 0
     if math.isinf(x):
         return sign | 7
-    a = abs(x)
+    a = min(abs(x), 6.0)  # clamp first, as for E4M3 above
     best, bestd = 0, math.inf
     for c in range(8):
         d = abs(a - E2M1[c])
@@ -143,17 +143,15 @@ def nvfp4_dequant_row(codes, scale_bytes):
 
 # ---- MXFP8: block of 32, UE8M0 scale (byte = exponent + 127, 127 for a zero row) ----
 
-def _pow2_ceil_byte(v):
-    """Smallest power of two >= v, as a UE8M0 byte (exponent + 127, so byte 0 is the
-    valid 2^-127); v must be positive and finite. Clamped to [0, 254] (0xFF is the
-    UE8M0 NaN); the reference intrinsic's saturation at the extremes is unverified
-    for amax values far outside the BF16 range (documented assumption)."""
-    _m, e = math.frexp(v)
-    if _m == 0.5:
-        byte = e - 1 + 127
-    else:
-        byte = e + 127
-    return max(0, min(254, byte))
+def _pow2_ceil_byte(bits, amax_nonzero):
+    """pow2_ceil_ue8m0 as the reference bit trick computes it (kernels_mxfp8.cu):
+    from the fp32 bits of amax * fp32(1/448), any mantissa bit rounds the exponent
+    up to the next power of two; the byte is the resulting exponent field.
+    A positive fp32 subnormal product therefore lands on byte 1, and a product
+    that underflows to 0.0 lands on byte 0 (the reference then uses inverse 0)."""
+    if bits & 0x7FFFFF:
+        bits = (bits + 0x800000) & 0x7F800000
+    return (bits >> 23) & 0xFF if amax_nonzero else 127
 
 
 def mxfp8_quant_block(xs):
@@ -165,8 +163,10 @@ def mxfp8_quant_block(xs):
     # The reference multiplies in fp32 (__fmul_rn by fp32(1/448)); rounding the
     # product to fp32 first matters at amax = 448*2^n, where the double product
     # sits one ulp above the power of two and would take the next byte up.
-    byte = _pow2_ceil_byte(f32(amax * f32(1.0 / 448.0)))
-    inv = 2.0 ** (127 - byte)
+    prod = f32(amax * f32(1.0 / 448.0))
+    bits = struct.unpack("<I", struct.pack("<f", prod))[0]
+    byte = _pow2_ceil_byte(bits, True)
+    inv = 0.0 if byte == 0 else 2.0 ** (127 - byte)  # reference: byte 0 -> inverse 0
     return [e4m3_encode(x * inv) for x in xs], byte
 
 
@@ -295,6 +295,7 @@ def main():
     check(e4m3_encode(448.0) == 0x7E, "e4m3 enc 448")
     check(e4m3_encode(1e9) == 0x7E, "e4m3 enc saturate")
     check(e4m3_encode(math.inf) == 0x7E and e4m3_encode(-math.inf) == 0xFE, "e4m3 enc inf saturates")
+    check(e4m3_encode(2.0 ** 70) == 0x7E and e4m3_encode(-(2.0 ** 70)) == 0xFE, "e4m3 enc huge finite saturates")
     check(e4m3_encode(-0.0) == 0x80, "e4m3 enc -0")
     check(e4m3_encode(1.0625) == 0x38, "e4m3 tie to even (down)")
     check(e4m3_encode(1.1875) == 0x3A, "e4m3 tie to even (up)")
@@ -306,6 +307,7 @@ def main():
     check(e2m1_encode(-0.1) == 8, "e2m1 sign on zero")
     check(e2m1_encode(100.0) == 7 and e2m1_encode(-100.0) == 15, "e2m1 saturate")
     check(e2m1_encode(math.inf) == 7 and e2m1_encode(-math.inf) == 15, "e2m1 enc inf saturates")
+    check(e2m1_encode(2.0 ** 70) == 7 and e2m1_encode(-(2.0 ** 70)) == 15, "e2m1 enc huge finite saturates")
     check(bf16r(1e39) == math.inf and bf16r(-1e39) == -math.inf, "bf16r overflow to inf")
 
     # Nibble packing: golden bytes pin the even-element-in-low-nibble order, and a
@@ -332,6 +334,10 @@ def main():
     c, sb = nvfp4_quant_block([0.01] * 16, 1.0)
     check(sb == 0x01 and c == [2] * 16, "nvfp4 quirk codes")
     check(nvfp4_dequant_block(c, sb) == [2.0 ** -9] * 16, "nvfp4 quirk dequant")
+
+    # NVFP4 huge block: scale saturates at 448 (byte 0x7e), codes saturate at 7.
+    c, sb = nvfp4_quant_block([1e30] * 16, 1.0)
+    check(sb == 0x7E and c == [7] * 16, "nvfp4 huge block saturates")
 
     # NVFP4 random block: signs preserved (or zero), and dequantized values stay
     # within half the widest E2M1 step (times the scale) of gs * x.
@@ -377,6 +383,13 @@ def main():
     check(sb == 127 and mxfp8_dequant_block(c, sb)[0] == 448.0, "mxfp8 448 byte boundary")
     c, sb = mxfp8_quant_block([896.0] + [0.0] * 31)
     check(sb == 128 and mxfp8_dequant_block(c, sb)[0] == 896.0, "mxfp8 896 byte boundary")
+    # Subnormal scale product: amax 2^-120 makes amax * fp32(1/448) an fp32
+    # subnormal; the reference bit trick rounds it up to byte 1, not 0. And an
+    # amax so small the product underflows to 0.0 lands on byte 0, codes 0.
+    c, sb = mxfp8_quant_block([2.0 ** -120] + [0.0] * 31)
+    check(sb == 1, "mxfp8 subnormal product byte 1")
+    c, sb = mxfp8_quant_block([2.0 ** -149] + [0.0] * 31)
+    check(sb == 0 and c == [0] * 32, "mxfp8 underflowed product byte 0, codes 0")
 
     # MXFP8 dequantized values are BF16-exact (4-bit significand times a power of two),
     # for every finite code (NaN codes 0x7F/0xFF excluded).
