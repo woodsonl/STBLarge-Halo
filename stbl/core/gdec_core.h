@@ -23,8 +23,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#if defined(__CUDACC__) || defined(__HIP__)
+#if defined(__CUDACC__)
 #define GD_HD __host__ __device__ __forceinline__
+#define GD_UNROLL _Pragma("unroll")
+#elif defined(__HIP__)
+#define GD_HD __host__ __device__ __attribute__((always_inline)) inline
 #define GD_UNROLL _Pragma("unroll")
 #else
 #define GD_HD static inline

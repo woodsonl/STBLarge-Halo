@@ -28,8 +28,10 @@
 // A resident block: the dense part, the row records, the exceptions (one byte each), 8 zero bytes, zeros to a multiple of 4 KiB.
 #pragma once
 
-#if defined(__CUDACC__) || defined(__HIP__)
+#if defined(__CUDACC__)
 #define F11_HD __host__ __device__ __forceinline__
+#elif defined(__HIP__)
+#define F11_HD __host__ __device__ __attribute__((always_inline)) inline
 #else
 #define F11_HD inline
 #endif
