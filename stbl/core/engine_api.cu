@@ -503,6 +503,7 @@ void stbl_close(stbl_model *m) {
         for (const auto &g : m->gexec)
             if (g.second) cudaGraphExecDestroy(g.second);
         stbl_sgpu_forget(m);
+#ifndef STBL_HIP  // HIP d_pos belongs to the allocation ledger; CUDA host-NUMA VMM is compiled out.
         if (m->d_pos) cuMemFree(m->d_pos), m->d_pos = 0;  // STBL_GRAPH's position (cuMemAlloc: not the ledger's)
         if (m->dslot && !m->pft && !m->mg && m->ec.mem) {  // STBL_DIRECT_SLOT (Hy4-flash's and the BF16 checkpoints' default): the one
             // mapping dslot_alloc made, of the kept slots rounded up to the granularity; its handle went with cuMemRelease there
@@ -537,6 +538,7 @@ void stbl_close(stbl_model *m) {
         } else if (m->dslot) {
             fprintf(stderr, "stbl: close: the expert cache's host NUMA mapping in bands (STBL_MEMGUARD) is kept till the process ends\n");
         }
+#endif
     }
     // its streams and events (each new one takes device memory of its own: ~14 MiB a load was left without this, measured):
     // destroyed after its objects are deleted, which may still name them (the ops layer's per-stream hooks come off there)
